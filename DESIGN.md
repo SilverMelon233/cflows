@@ -1,0 +1,241 @@
+# cflows — 设计与拆包方案
+
+> 版本：0.1 草案 · 状态：骨架已建、traces 已发布验证
+
+## 一、定位
+
+cflows 是一个**纯执行与编译引擎**：
+
+- 输入：一份 flow 定义（节点图 + 条件 + 模板）
+- 输出：可执行的调度器 / 编译期诊断 / 发布期形式化证明
+
+**明确的边界**（重要）：
+
+| 属于 cflows | **不属于** cflows（调用方实现） |
+|---|---|
+| 类型系统与推断（unification + 不动点） | 数据库 / Redis 存储 |
+| 编译期检查（类型冲突、依赖成环、缺 when） | HTTP 服务（Hono / OpenAPI 挂载） |
+| 运行期调度（DAG、并行、write-once） | LLM SDK 集成（ai-sdk / openai） |
+| 模板语言（`${...}` / 块标签 / 空白规则） | 业务场景与契约（订单、学情…） |
+| 发布期证明（z3：互斥 / 穷尽 / 可达） | 鉴权、限流、trace 上传 |
+| trace **格式定义** | trace **采集与存储** |
+
+**零业务知识**：cflows 不知道「家长」「讲次」「订单」是什么。
+
+**与 en 框架无关**：不依赖 en、不依赖 Redis/MySQL、不依赖 `@hono/zod-openapi`。
+
+## 二、四个子包
+
+```
+@silvermelon233/cflows-schema    类型系统
+@silvermelon233/cflows-engine    编译 + 运行时
+@silvermelon233/cflows-dsl       .flow 语言 + 模板
+@silvermelon233/cflows-traces    trace 格式
+```
+
+> **scope 说明**：GitHub Packages (GHCR) 要求 scope == GitHub 账号/组织名，
+> 所以是 `@silvermelon233/*` 而不是 `@cflows/*`。若要 `@cflows/*`，
+> 需先在 GitHub 建一个叫 `cflows` 的组织。
+
+### 依赖图（严格单向，无环）
+
+```
+traces      （零依赖）
+
+schema      → zod
+
+engine      → schema, neverthrow, zod
+              optional: z3-solver（仅发布期证明）
+
+dsl         → schema, engine, zod, chevrotain
+```
+
+**为什么 dsl 依赖 engine（而不是反过来）**：
+`lower()` 的产物是 `StoredNode`（engine 的类型），`checker()` 要用
+`TypeEnv`（schema）。engine 完全不需要知道 `.flow` 语法 —— 它消费的是
+已经 lower 好的节点图。
+
+### 各包内容
+
+#### `cflows-schema`（约 1800 行）
+
+| 模块 | 内容 |
+|---|---|
+| `field-type` | `FieldType` 联合类型（str/int/float/bool/enum/array/object + nullish）、zod schema、JSON Schema 双向转换、`normalizeMissing` |
+| `field-types` | 表操作：`typeAtPath`、`resolveInTable`、`sameShape`、`canonicalField`、`fieldKindName` |
+| `field-path` | 路径解析：最长前缀匹配、`arr[0]` 归一、`drillValue` |
+| `cond` | 8 个算子（`eq/ne/gt/gte/lt/lte/elementOf/subsetOf`）的定义 + 运行期求值 |
+| `cond-check` | 条件语义检查（算子 × 字段类型） |
+| `type-env` | `TypeEnv`：unification、union-find 路径压缩、不动点迭代 |
+| `node-kind` | 节点种类常量 |
+| `store-types` | `StoredFlow` / `StoredNode` 的**纯类型与 zod schema**（不含存储实现） |
+
+#### `cflows-engine`（约 4500 行）
+
+| 模块 | 内容 |
+|---|---|
+| `compile` | `compileFlow`：建依赖图、校验类型一致、缺 when、成环 |
+| `materialize` | `StoredNode` → 可执行 `AnyNode`（含模板输入推导） |
+| `nodes` | 七类节点的执行实现（request/function/prompt/llm/output/assign/fail） |
+| `dispatch` | DAG 调度：依赖满足即启动、并行、write-once、条件跳过 |
+| `world` | 运行期字段存储（预占语义） |
+| `define` | `DeclaredFlow` 与 `runDeclaredFlow` |
+| `coverage` | 发布期 z3 证明（互斥 / 穷尽 / 可达性） |
+| `fn-registry` / `fn` | 函数注册表（外部注入具体函数，引擎不含业务函数） |
+| `json-schema` | zod ↔ JSON Schema 辅助 |
+| `block-assign` / `canonical` / `expr` / `to-stored` / `type-doc` | 辅助 |
+
+#### `cflows-dsl`（约 6300 行）
+
+| 模块 | 内容 |
+|---|---|
+| `lexer` | token 化（chevrotain），注释 `#` |
+| `parser` | `.flow` 语法（chevrotain EmbeddedActionsParser） |
+| `ast` | 语句 / 表达式 / 类型表达式 |
+| `checker` | 两遍 + 不动点的类型检查 |
+| `lower` | `.flow` → `StoredFlow`（含 `result.*` → output 节点） |
+| `template-ast` | 模板语法树（块标签独立成段） |
+| `template-ws` | Handlebars standalone 空白规则（照搬语义） |
+| `template-render` | 渲染 + 类型检查 + 宏展开 |
+| `template-refs` | 静态提取字段引用 / helper 调用 |
+| `eval` | 运行期表达式求值 |
+
+#### `cflows-traces`（约 400 行）✅ 已完成并发布
+
+| 模块 | 内容 |
+|---|---|
+| `trace` | `Trace` / `NodeTrace` / `NodeDetail` / `TraceEvent` + 序列化 |
+| `llm` | `LlmPolicy` / `LlmAttempt` / `RetryAction`（纯类型） |
+
+## 三、测试场景设计（零业务）
+
+**原则**：测试数据只用中性词（`user` / `order` / `doc` / `score`），
+不出现任何本项目的业务词汇。
+
+### `cflows-schema`
+
+| 场景 | 断言 |
+|---|---|
+| FieldType ↔ JSON Schema 往返 | 每种 kind（含 nullish、enum、嵌套）都能双向往返 |
+| `unify` 标量 | `int × int → int`；`str × int → 失败` |
+| `unify` 容器 | `array<int> × array<int>` 通过；元素不同失败 |
+| `unify` object | 字段集合必须相同；少字段失败 |
+| `unify` enum | 取值集合相同才通过 |
+| 可空性是 join | `str × str? → str?`（不报错） |
+| `TypeEnv` 链式绑定 | `α := β; β := int` → `α` 解出 int |
+| `TypeEnv` 不动点 | 后定义的类型也能推出；链式依赖多轮收敛 |
+| 路径解析 | `a.b` 最长前缀；`arr[0].x` 归一；穿过 array 强制可空 |
+| 条件求值 | 8 个算子的真值表（含 null 语义） |
+
+### `cflows-engine`
+
+| 场景 | 断言 |
+|---|---|
+| 编译：类型冲突 | 同字段两个生产者类型不同 → 报错 |
+| 编译：缺 when | 多生产者未写 when → 报错 |
+| 编译：成环 | 循环依赖 → 报错 |
+| 调度：依赖顺序 | 生产者先于消费者启动 |
+| 调度：并行 | 无依赖节点同时启动 |
+| 调度：条件跳过 | when 不成立 → skipped，下游不受影响 |
+| write-once | 两个节点同时写同字段 → 冲突错误 |
+| 输出校验 | 缺非空字段 → bad-output |
+| **z3 互斥** | 两个 when 有交集 → 报冲突并给出反例 |
+| **z3 穷尽** | when 不覆盖全部取值 → 报缺口 |
+| **z3 可达** | 响应字段无生产者 → 报不可达 |
+| **z3 不可编码** | `subsetOf` 字面量 → 互斥取 over、覆盖取 under（防假通过） |
+| z3 未安装 | 发布校验给出可操作错误；运行期不受影响 |
+
+### `cflows-dsl`
+
+| 场景 | 断言 |
+|---|---|
+| lexer | token 优先级（`>=` 先于 `>`）、注释 `#`、`//` 是整除 |
+| parser：块标签 | `${if}/${else if}/${else}/${endif}` 独立成段；嵌套 |
+| parser：运算符 | 算术 `+ - * / ** // %`、拼接 `<> ++`、索引/切片优先级 |
+| checker：字面量 | `x = 1` → int；`x = "s"` → str |
+| checker：冲突 | `x = 1; x = "s"` → 报冲突 |
+| checker：顺序无关 | `y = x; x = 1` → 都推出 int |
+| checker：宏展开 | 宏体内字段笔误在调用点报错 |
+| lower：if 链 | `if / else if / else` → 互斥 when |
+| lower：响应字段 | `result.x = …` → 重定向 `out.x` + 生成 output 节点 |
+| 模板：空白规则 | 10 组用例与 Handlebars standalone 逐字符一致 |
+| 模板：原生运算符 | `==` / `&&` / `!` 与引擎 cond 同语义 |
+| 模板：固化基准 | 25 个用例渲染输出逐字符比对 |
+
+### `cflows-traces`
+
+| 场景 | 断言 |
+|---|---|
+| 序列化往返 | `serialize → deserialize` 结构不变 |
+| 版本字段 | `TRACE_VERSION` 导出正确 |
+| NodeDetail 收窄 | 按 `kind` 能拿到该类型独有字段 |
+
+### 跨包集成（`integration/`）
+
+一个**纯合成**的例子，覆盖全链路：
+
+```
+user.score > 60  ─┬─► prompt A ─┐
+                  └─► prompt B ─┴─► output
+```
+
+走 `parse → check → lower → compile → dispatch`，LLM 用桩。
+断言：两条分支互斥、输出正确、trace 结构完整。
+
+## 四、本仓库如何使用
+
+```jsonc
+// packages/server/package.json
+{
+  "dependencies": {
+    "@silvermelon233/cflows-schema": "^0.1.0",
+    "@silvermelon233/cflows-engine": "^0.1.0",
+    "@silvermelon233/cflows-dsl": "^0.1.0",
+    "@silvermelon233/cflows-traces": "^0.1.0"
+  }
+}
+```
+
+**留在本仓库的**：
+
+| 内容 | 原因 |
+|---|---|
+| `engine/db.ts` / `schema.ts` / `store.ts` | MySQL / Redis 存储（纯服务实现） |
+| `engine/api.ts` | 场景编排（读契约、解析策略、trace 采集） |
+| `scene/` | 场景契约（业务定义） |
+| `source/` | 外部数据源（kb / case / memory / style） |
+| `route/` | HTTP + OpenAPI 挂载 |
+| `task/` | 任务队列 |
+| `prompt/llm.ts` | LLM SDK 集成 |
+| `trace/` 的 `Tracer` 类 | trace **采集**（格式定义已移到 traces 包） |
+
+## 五、发布
+
+**当前选择：仅 GHCR**（npmjs 无凭据）。
+
+```bash
+# .npmrc（本仓库与消费方都需要）
+@silvermelon233:registry=https://npm.pkg.github.com
+//npm.pkg.github.com/:_authToken=${GITHUB_TOKEN}
+```
+
+发布：
+```bash
+npm run build --workspaces
+npm publish --workspaces
+```
+
+**消费方需要 token**：GitHub Packages 即使 public 包也要求认证。
+文档里会写清楚（`GITHUB_TOKEN` 或 PAT 带 `read:packages`）。
+
+## 六、迁移路线
+
+| 阶段 | 内容 | 验证 |
+|---|---|---|
+| ✅ 1 | 建仓库（public）+ 骨架 + traces 包 | 发布 → 安装 → import 通过 |
+| 2 | `cflows-schema` | schema 包单测全绿 |
+| 3 | `cflows-engine` | engine 包单测全绿（含 z3） |
+| 4 | `cflows-dsl` | dsl 包单测全绿 |
+| 5 | 本仓库改为依赖发布版 | 614 单测 + 5 个验证脚本全绿 |
+
+每个阶段独立可验证，避免一次大爆炸。

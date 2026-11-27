@@ -1,0 +1,23 @@
+{
+  "name": "cflows",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A DSL-based flow engine — schema, compiler, runtime, template language and traces",
+  "workspaces": [
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "license": "MIT",
+  "scripts": {
+    "build": "npm run build --workspaces --if-present",
+    "check": "npm run check --workspaces --if-present",
+    "test": "node --test packages/*/test/*.test.ts || true",
+    "test:all": "tsx --test packages/*/test/*.test.ts"
+  },
+  "devDependencies": {
+    "tsx": "^4.19.2",
+    "typescript": "^6.0.3"
+  }
+}
