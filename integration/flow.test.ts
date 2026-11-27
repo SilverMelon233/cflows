@@ -83,10 +83,10 @@ async function run(
   body: Record<string, unknown>,
 ) {
   /*
-   * `input input;` 的 request 节点是 `from: { input: "input" }` ——
-   * 它从 body 的 `input` 路径取值。所以调用方传 `{ input: {...} }`。
+   * `input` 是**隐式 seed**：整个 body 直接挂到 world 的 `input` 字段。
+   * 不再有 request 节点，也不需要任何接线语句。
    */
-  return runDeclaredFlow(flow, {}, { ...deps(), body } as never);
+  return runDeclaredFlow(flow, body, deps());
 }
 
 function deps() {
@@ -116,7 +116,6 @@ function deps() {
 
 test("集成：input → 条件 → output 全链路", async () => {
   const flow = compile(`
-input input;
 
 if input.score > 60 {
     output.label = "pass";
@@ -138,7 +137,6 @@ if input.score > 60 {
 
 test("集成：条件分支互斥 —— 每次都只有一个分支执行", async () => {
   const flow = compile(`
-input input;
 
 if input.score >= 60 {
     output.label = "hi";
@@ -157,7 +155,6 @@ if input.score >= 60 {
 
 test("集成：模板插值能读到 input 字段", async () => {
   const flow = compile(`
-input input;
 output.label = prompt '''Hello, \u0024{input.name}!''';
 `);
   const r = await run(flow, { input: { score: 1, name: "world" } });
@@ -167,7 +164,6 @@ output.label = prompt '''Hello, \u0024{input.name}!''';
 
 test("集成：模板里的 if 块按条件渲染", async () => {
   const flow = compile(`
-input input;
 output.label = prompt '''\u0024{if input.score > 50}high\u0024{else}low\u0024{endif}''';
 `);
   const hi = await run(flow, { input: { score: 90, name: "x" } });
@@ -183,7 +179,6 @@ output.label = prompt '''\u0024{if input.score > 50}high\u0024{else}low\u0024{en
 
 test("集成：z3 证明通过 —— 分支互斥且穷尽", async () => {
   const parsed = parseFlow(`
-input input;
 
 if input.score > 60 {
     output.label = "pass";
@@ -199,7 +194,6 @@ if input.score > 60 {
 
 test("集成：z3 抓到「分支不穷尽」—— 缺 else 时拒绝", async () => {
   const parsed = parseFlow(`
-input input;
 
 if input.score > 60 {
     output.label = "pass";

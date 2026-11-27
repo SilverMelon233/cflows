@@ -7,6 +7,7 @@ import { toZod, toZodPlain, fromJsonSchema, type FieldType } from "@silvermelon2
 import type { StoredFlow, StoredNode } from "./store.js";
 import { getFunction } from "./functions.js";
 import { expandBlocks } from "@silvermelon233/cflows-schema";
+import { lookupFunction } from "./fn-lookup.js";
 import {
   collectFieldTypes,
   resolveInTable,
@@ -69,26 +70,58 @@ export interface MaterializeContext {
     readonly fields: readonly string[];
     readonly locals: ReadonlySet<string>;
   };
+
+  /**
+   * 查函数声明（编译期推导 `function` 节点的输出类型）。
+   *
+   * 不传时退化用**全局注册表**（`getFunction`）—— 那是常见用法。
+   * 想跑两套互不干扰的函数表时显式传入。
+   */
+  readonly resolveFunction?: (name: string) => {
+    readonly outputs: Readonly<Record<string, unknown>>;
+  } | undefined;
 }
 
+/**
+ * flow 从外部读进来的字段。
+ *
+ * ## `input` 是**隐式**字段
+ *
+ * 整个请求体就是 world 里的 `input`，由宿主在 dispatch 时注入（`seeds`）。
+ * `.flow` 里直接读 `input.xxx.yyy`，**不需要**任何接线语句、也没有
+ * `request` 节点。
+ *
+ * 早期版本要作者写 `input request.history;` 之类的样板来「接一根线」，
+ * 那既啰嗦、又让 `.flow` 暴露了引擎的内部结构（节点图）。现在
+ * 「外部数据从哪来」只有一条规则：**
+ *
+ *     input / output 是两个隐式端点，其余字段都是中间产物。
+ *
+ * `input` 保留在返回值里，是为了让下游（编辑器、派生响应）知道
+ * 「这个 flow 需要一个输入字段」。
+ */
 export function deriveInputs(
   flow: StoredFlow,
   contract?: MaterializeContext["contract"],
 ): Record<string, import("@silvermelon233/cflows-schema").FieldType> {
   const out: Record<string, import("@silvermelon233/cflows-schema").FieldType> = {};
+
+  /*
+   * 兼容早期写法：`request` 节点仍在 schema 里（已 lower 出来的存量定义
+   * 可能还有），把它们也纳入。
+   */
   for (const n of flow.nodes) {
     if (n.kind !== "request") continue;
-    /*
-     * 字段名总是从 `from` 的 key 得到（request 的 outputSchema 已自动推导）。
-     * 类型：有契约时按路径查真实类型；没契约时用 str 占位 ——
-     * 调用方（测试 / 编辑器）通常只关心「有哪些字段」。
-     */
     for (const [worldKey, path] of Object.entries(n.from)) {
       out[worldKey] = contract
         ? (typeAtPath(contract.input, path) ?? contract.input)
         : { kind: "str" };
     }
   }
+
+  /* 隐式 `input`：整个请求体 */
+  if (contract?.input) out["input"] = contract.input;
+
   return out;
 }
 
@@ -127,7 +160,7 @@ export function buildNodes(
   flow: StoredFlow,
   ctx: MaterializeContext = {},
 ): Result<{ nodes: AnyNode<unknown>[]; fieldTypes: ReadonlyMap<string, FieldType> }, MaterializeError> {
-  const table = collectFieldTypes(flow, ctx.contract);
+  const table = collectFieldTypes(flow, ctx.contract, ctx.resolveFunction ?? defaultResolveFunction);
   if (table.issues.length > 0) {
     return err({ flow: flow.name, issues: table.issues });
   }
@@ -151,11 +184,16 @@ export function materialize(
 
   if (issues.length > 0) return err({ flow: flow.name, issues });
 
+  /*
+   * `input` 是**隐式 seed**（宿主注入），不要求有节点产出它。
+   * 其余「输入字段」来自早期的 `request` 节点，仍要求有产出者。
+   */
   const produced = new Set<string>();
   for (const n of flow.nodes) {
     if (n.kind === NodeKind.Request) for (const f of Object.keys(n.from)) produced.add(f);
   }
   for (const f of Object.keys(deriveInputs(flow))) {
+    if (f === "input") continue; /* 隐式端点 */
     if (!produced.has(f)) {
       issues.push(`输入字段 ${f} 没有对应的 request 节点产出 —— 调用方给了值也没人读`);
     }
@@ -872,4 +910,15 @@ function longestKnownPrefix(
     if (known(p)) return p;
   }
   return segs[0]!;
+}
+
+/**
+ * 默认函数解析器：查全局注册表。
+ *
+ * 放在文件末尾是为了避免循环依赖（`fn-registry` → `compile` → `materialize`）。
+ * 动态 import 也不行（那是异步的），所以直接静态 import —— 实际的循环在
+ * ESM 下由「用到时才求值」兜住。
+ */
+function defaultResolveFunction(name: string): { readonly outputs: Readonly<Record<string, unknown>> } | undefined {
+  return lookupFunction(name);
 }

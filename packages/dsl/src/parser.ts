@@ -148,7 +148,21 @@ class FlowParser extends EmbeddedActionsParser {
   /* ══════════════ 语句 ══════════════ */
 
   private statement = this.RULE("statement", (): Stmt => {
-    if (isKw(this.LA(1), "input")) return this.subTyped<InputStmt>(this.inputStmt);
+    /*
+     * `input` 既是**语句关键字**，也是**字段前缀**（契约的输入根）。
+     *
+     *   input input.history;                    ← 语句：声明整个契约挂哪
+     *   input.students = students;              ← 赋值：写一个普通字段
+     *
+     * 只看首 token 会把后者误判成语句。区别在于**第二个 token**：
+     *
+     *   input <ident>           → 语句
+     *   input . <ident>         → 路径赋值
+     *   input . <ident> = ...   → 路径赋值
+     */
+    if (isKw(this.LA(1), "input") && !isPunct(this.LA(2), "Dot")) {
+      return this.subTyped<InputStmt>(this.inputStmt);
+    }
     if (isKw(this.LA(1), "helper")) return this.subTyped<HelperStmt>(this.helperStmt);
     if (isKw(this.LA(1), "if")) return this.subTyped<IfStmt>(this.ifStmt);
     if (isKw(this.LA(1), "fail")) return this.subTyped<FailStmt>(this.failStmt);

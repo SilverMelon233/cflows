@@ -14,9 +14,10 @@
  * ```
  */
 export * from "./ast.js";
+export { tokenize, isKw, isPunct, isName, type FlowToken } from "./lexer.js";
 export { parseFlow, parseExprCode, type ParseError } from "./parser.js";
 export { checkFlow, type CheckResult, type CheckError } from "./checker.js";
-export { lowerFlow, type LowerResult, type LowerError } from "./lower.js";
+export { lowerFlow, type LowerResult, type LowerError, type LowerOptions } from "./lower.js";
 export { evalValue, evalCondAst, evalCode, condAstToStaticCond } from "./eval.js";
 export * from "./template-ast.js";
 export * from "./template-render.js";

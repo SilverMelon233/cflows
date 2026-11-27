@@ -134,8 +134,12 @@ export function collectFieldTypes(
   const env = new TypeEnv();
   /** 契约是权威来源，先入表（不参与冲突检测）。 */
   if (contract) {
+    /*
+     * `input` 是**隐式端点**：整个请求体就是它，由宿主注入。
+     * 不 seed 的话 `.flow` 里所有 `input.xxx` 都会被判「未知字段」。
+     */
+    env.seed("input", contract.input);
     for (const [k, t] of Object.entries(contract.output)) env.seed(`output.${k}`, t);
-    env.seed("__contract_input", contract.input);
   }
   const producedByNode = new Map<string, string[]>();
   const issues: string[] = [];

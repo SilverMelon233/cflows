@@ -8,6 +8,12 @@
 export {
   compileFlow,
   describeCompileError,
+  softFailure,
+  failureKind,
+  type FailureKind,
+  fatalFailure,
+  retryFailure,
+  type SoftFailure,
   resolvePath,
   toField,
   type CompileError,
@@ -19,13 +25,38 @@ export {
 } from "./compile.js";
 
 export { dispatch, describeDispatchError, type DispatchError } from "./dispatch.js";
-export { defineFlow, runDeclaredFlow, type DeclaredFlow, type DeclaredOutcome } from "./define.js";
+export {
+  defineFlow,
+  runDeclaredFlow,
+  describeDeclaredError,
+  compileDeclaredFlow,
+  type DeclaredFlow,
+  type DeclaredOutcome,
+  type DeclaredRunError,
+} from "./define.js";
 export { buildNodes, materialize, deriveInputs, deriveOutputs, type MaterializeContext } from "./materialize.js";
 export * from "./nodes.js";
 export * from "./world.js";
 export * from "./store.js";
 export * from "./verify.js";
 export * from "./to-declared.js";
-export { Z3UnavailableError } from "./coverage.js";
+/* 覆盖证明的四个入口：宿主做发布校验时可能想单独调用 */
+export {
+  Z3UnavailableError,
+  buildQueries,
+  verifyCoverage,
+  proveMutualExclusion,
+  proveExhaustive,
+} from "./coverage.js";
+export * from "./expr.js";
 export * from "./fn-registry.js";
+export {
+  defineFunction as defineTypedFunction,
+  fnNode,
+  checkFnMapping,
+  findLooselyTyped,
+  type TypedFunction,
+  type FnInput,
+  type FnOutput,
+} from "./fn.js";
 export * from "./functions.js";

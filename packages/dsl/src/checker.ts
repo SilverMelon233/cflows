@@ -191,6 +191,18 @@ class Checker {
      * 所以先登记它们，赋值语句才能校验「目标是否有类型」。
      */
     if (this.contract) {
+      /*
+       * `input` 与 `output` 是**两个隐式端点**：
+       *
+       *   input.*    整个请求体（由宿主注入 seeds）
+       *   output.*   响应字段（由 output 节点产出）
+       *
+       * 它们都不需要用户声明 —— `.flow` 直接读 `input.xxx.yyy` 即可。
+       * 所以这里先把 `input` 整棵树登记进类型表，字段访问才能通过检查。
+       */
+      this.env.seed("input", this.contract.input);
+      this.producedBy.set("input", { line: 0, column: 0 });
+
       for (const [key, t] of Object.entries(this.contract.output)) {
         /* 契约是**权威来源**：直接 seed，不参与冲突检测 */
         this.env.seed(`output.${key}`, t);

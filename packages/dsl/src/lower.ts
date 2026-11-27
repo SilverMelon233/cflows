@@ -198,14 +198,30 @@ class Lowerer {
     }
   }
 
-  private lowerInput(s: InputStmt, when: Cond | undefined): void {
-    /* request 节点不带 when —— 它必须在所有分支前就产出请求体 */
-    this.nodes.push({
-      kind: "request",
-      id: this.ids.alloc("request", s.field),
-      from: { [s.field]: s.bodyPath ?? s.field },
-      ...(when ? { when } : {}),
-    });
+  /**
+   * `input` 语句**不产生节点**。
+   *
+   * ## 为什么
+   *
+   * `input` 是**抽象**：整个请求体就是 world 里的 `input` 字段，由宿主
+   * 在 dispatch 时注入（`seeds`）。`.flow` 里直接读 `input.xxx.yyy` 即可，
+   * 不需要任何「接线」语句。
+   *
+   * 早期版本把它 lower 成 `request` 节点（从 body 逐字段取值），那让
+   * `.flow` 作者被迫写一堆样板：
+   *
+   *     input request.history;
+   *     input request.students = students;
+   *     input request.businessType = businessType;
+   *
+   * 现在这些全都不需要 —— 引擎直接给 world 一个 `input` 字段，
+   * 类型来自契约的 `input` 根。
+   *
+   * `input` 语句仍保留语法位置，用于**显式校验**（类型检查会核对
+   * 契约里确实有这个路径），但它不产生任何运行时结构。
+   */
+  private lowerInput(_s: InputStmt, _when: Cond | undefined): void {
+    /* 无节点 */
   }
 
   /**
