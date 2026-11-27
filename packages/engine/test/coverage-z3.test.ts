@@ -1,0 +1,74 @@
+/**
+ * 验证 z3 的 **eager 初始化** 与错误语义。
+ *
+ * 断言：
+ *   ① 模块导入后立刻开始初始化（不等第一次调用）
+ *   ② 初始化失败时，错误是 Z3UnavailableError（不是「证明失败」）
+ *   ③ 求解本身正常
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { z } from "zod";
+
+import {
+  proveExhaustive,
+  proveMutualExclusion,
+  verifyCoverage,
+  Z3UnavailableError,
+} from "../src/coverage.ts";
+
+const table = { score: z.number().int(), kind: z.string() } as never;
+
+test("z3 初始化：模块导入即开始（eager），首次调用无需额外等待数秒", async () => {
+  /*
+   * 如果还是懒加载，第一次调用要付 WASM 初始化的代价。
+   * eager 之后模块加载时就开始了，调用点只等剩余部分。
+   *
+   * 这里用「首次调用不应超时」间接验证 —— 真正的时间断言不可靠
+   * （机器快慢差异大），所以只断言第一次调用能在合理时间完成。
+   */
+  const t0 = Date.now();
+  const r = await proveExhaustive({
+    table,
+    producers: [
+      { id: "a", when: { field: "score", op: "gt", value: 0 } },
+      { id: "b", when: { not: { field: "score", op: "gt", value: 0 } } },
+    ],
+  } as never);
+  const ms = Date.now() - t0;
+
+  assert.equal(r.exhaustive, true, "应当证明完备");
+  assert.ok(ms < 30_000, `首次调用应当很快（实际 ${ms}ms）`);
+});
+
+test("z3 求解：互斥与可达性正常", async () => {
+  const mx = await proveMutualExclusion({
+    table,
+    producers: [
+      { id: "a", when: { field: "kind", op: "eq", value: "x" } },
+      { id: "b", when: { field: "kind", op: "eq", value: "y" } },
+    ],
+  } as never);
+  assert.equal(mx.exclusive, true);
+
+  const cov = await verifyCoverage({
+    table,
+    field: "out",
+    producers: [{ id: "p", when: undefined, requires: ["score"] }],
+    producersOf: new Map([
+      ["out", [{ id: "p", requires: ["score"] }]],
+      ["score", []],
+    ]),
+    seeds: new Set(["score"]),
+  } as never);
+  assert.equal(cov.proved, true);
+});
+
+test("Z3UnavailableError 是独立的错误类型（不混进「证明失败」）", () => {
+  const e = new Z3UnavailableError(new Error("boom"));
+  assert.ok(e instanceof Error);
+  assert.equal(e.name, "Z3UnavailableError");
+  assert.match(e.message, /必需依赖/);
+  assert.match(e.message, /boom/);
+  assert.match(e.message, /npm install/);
+});

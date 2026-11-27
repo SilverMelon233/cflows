@@ -1,0 +1,145 @@
+import { ResultAsync, err, errAsync, ok, type Result } from "neverthrow";
+import type { z } from "zod";
+
+import { compileFlow, describeCompileError, type CompiledFlow, type CompileError } from "./compile.js";
+import { dispatch, describeDispatchError, type DispatchError } from "./dispatch.js";
+import { bindNodes, type AnyNode, type BindDeps } from "./nodes.js";
+
+export const OUTPUT_PREFIX = "output.";
+
+export interface DeclaredFlow<Ctx = unknown> {
+  readonly id: string;
+  readonly description?: string;
+  readonly seeds: Record<string, z.ZodType>;
+  readonly nodes: readonly AnyNode<Ctx>[];
+  readonly requiredOutputs?: readonly string[];
+  /**
+   * 权威字段类型表（由 `collectFieldTypes` 产出）。
+   *
+   * 有它时 `compileFlow` 直接用它，不再从节点的 zod outputs 反推 ——
+   * 保证「字段是什么类型」全链路只有一份答案。
+   */
+  readonly fieldTypes?: ReadonlyMap<string, import("@silvermelon233/cflows-schema").FieldType>;
+}
+
+export function defineFlow<Ctx>(flow: DeclaredFlow<Ctx>): DeclaredFlow<Ctx> {
+  return flow;
+}
+
+export interface CompiledDeclaredFlow<Ctx> {
+  readonly compiled: CompiledFlow<Ctx>;
+  readonly response: Record<string, z.ZodType>;
+}
+
+export function compileDeclaredFlow<Ctx>(
+  flow: DeclaredFlow<Ctx>,
+  deps: BindDeps<Ctx>,
+): Result<CompiledDeclaredFlow<Ctx>, CompileError | string> {
+  const bound = bindNodes(flow.nodes, deps);
+  if (bound.isErr()) return err(bound.error);
+
+  for (const n of flow.nodes) {
+    if (n.kind !== "output") continue;
+    for (const key of Object.keys(n.outputs)) {
+      if (!key.startsWith(OUTPUT_PREFIX)) {
+        return err(`output 节点 ${n.id} 的字段 ${key} 必须以 ${OUTPUT_PREFIX} 开头`);
+      }
+    }
+  }
+
+  const compiled = compileFlow<Ctx>({
+    id: flow.id,
+    seeds: flow.seeds,
+    nodes: bound.value,
+    exposes: Object.keys(responseShapes(flow)),
+    requiredOutputs: flow.requiredOutputs ?? [],
+    ...(flow.fieldTypes ? { fieldTypes: flow.fieldTypes } : {}),
+  });
+  if (compiled.isErr()) return err(compiled.error);
+
+  return ok({ compiled: compiled.value, response: responseShapes(flow) });
+}
+
+function responseShapes<Ctx>(flow: DeclaredFlow<Ctx>): Record<string, z.ZodType> {
+  const out: Record<string, z.ZodType> = {};
+  for (const n of flow.nodes) {
+    if (n.kind !== "output") continue;
+    for (const [key, schema] of Object.entries(n.outputs)) out[key] = schema;
+  }
+  return out;
+}
+
+export type DeclaredRunError =
+  | { readonly kind: "invalid-flow"; readonly id: string; readonly reason: string }
+  | { readonly kind: "dispatch"; readonly id: string; readonly error: DispatchError; readonly reason: string };
+
+export function describeDeclaredError(e: DeclaredRunError): string {
+  return e.reason;
+}
+
+export interface DeclaredOutcome {
+  readonly response: Record<string, unknown>;
+  readonly fields: Record<string, unknown>;
+  readonly executed: readonly string[];
+  readonly skipped: readonly string[];
+}
+
+export function runDeclaredFlow<Ctx>(
+  flow: DeclaredFlow<Ctx>,
+  seeds: Record<string, unknown>,
+  deps: BindDeps<Ctx>,
+): ResultAsync<DeclaredOutcome, DeclaredRunError> {
+  /* ① 编译：同步操作，失败直接转成 DeclaredRunError */
+  const built = compileDeclaredFlow(flow, deps);
+  if (built.isErr()) return errAsync(compileFailure(flow.id, built.error));
+
+  /* ② 派发 → ③ 组装响应 */
+  return dispatch(built.value.compiled, seeds, {
+    ctx: deps.ctx,
+    ...(deps.onNodeEvent ? { onEvent: deps.onNodeEvent } : {}),
+  })
+    .mapErr(
+      (e): DeclaredRunError => ({
+        kind: "dispatch",
+        id: flow.id,
+        error: e,
+        reason: describeDispatchError(e),
+      }),
+    )
+    .map((outcome) => ({
+      response: pickResponse(built.value.response, outcome.fields),
+      fields: outcome.fields,
+      executed: outcome.executed,
+      skipped: outcome.skipped,
+    }));
+}
+
+function compileFailure(
+  id: string,
+  e: string | import("./compile.js").CompileError,
+): DeclaredRunError {
+  return {
+    kind: "invalid-flow",
+    id,
+    reason: typeof e === "string" ? e : describeCompileError(e),
+  };
+}
+
+/**
+ * 从 world 的全部字段里挑出「对外响应」那部分，并逐个过场景的 schema。
+ *
+ * 校验不过时保留原值（而不是丢掉）—— 坏值宁可让调用方看见，也不要静默
+ * 变成 undefined；前面 `runScene` 还会用场景契约再校验一次。
+ */
+function pickResponse(
+  shapes: Record<string, z.ZodType>,
+  fields: Record<string, unknown>,
+): Record<string, unknown> {
+  const response: Record<string, unknown> = {};
+  for (const [key, schema] of Object.entries(shapes)) {
+    if (!(key in fields)) continue;
+    const parsed = schema.safeParse(fields[key]);
+    response[key.slice(OUTPUT_PREFIX.length)] = parsed.success ? parsed.data : fields[key];
+  }
+  return response;
+}

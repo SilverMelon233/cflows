@@ -2,7 +2,7 @@
   "name": "cflows",
   "version": "0.1.0",
   "private": true,
-  "description": "A DSL-based flow engine — schema, compiler, runtime, template language and traces",
+  "description": "A DSL-based flow engine \u2014 schema, compiler, runtime, template language and traces",
   "workspaces": [
     "packages/*"
   ],
@@ -19,5 +19,6 @@
   "devDependencies": {
     "tsx": "^4.19.2",
     "typescript": "^6.0.3"
-  }
+  },
+  "type": "module"
 }

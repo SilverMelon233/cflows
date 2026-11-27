@@ -30,6 +30,8 @@
   "dependencies": {
     "@silvermelon233/cflows-schema": "0.1.0",
     "@silvermelon233/cflows-engine": "0.1.0",
-    "zod": "^4.6.7"
+    "zod": "^4.6.7",
+    "@silvermelon233/cflows-helpers": "0.1.0",
+    "chevrotain": "^13.2.0"
   }
 }

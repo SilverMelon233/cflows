@@ -1,0 +1,546 @@
+/**
+ * 统一的类型环境 —— 编译器式的「单一事实来源」。
+ *
+ * ## 为什么需要它
+ *
+ * 改造前同一个「字段是什么类型」有三份独立答案：
+ *
+ *   `flow/checker.ts`       this.types         （`.flow` 源码层，有冲突检查）
+ *   `engine/field-types.ts` collectFieldTypes  （引擎层，裸 set，无冲突检查）
+ *   `engine/compile.ts`     producers Map      （节点层，事后查 type-mismatch）
+ *
+ * 三张表各自演进，就会出现「checker 认为 x 是 int、collectFieldTypes 认为
+ * x 是 str」—— 成熟编译器只有**一张**表，任何两处不一致立刻报错。
+ *
+ * 这个文件就是那张表。三个消费者都通过它读写，写入口只有一个
+ * `declare()`，冲突检测集中在一处。
+ *
+ * ## 算法：不动点迭代 + unification
+ *
+ * 成熟编译器的类型推导（Hindley-Milner 的 Algorithm W）做两件事：
+ *
+ *   ① **类型变量 + 合一**：`[]` 的元素类型先记成 `array<α>`，
+ *      后面用到了再解开 α。这样 `x = []; y = x ++ [1]` 能推出 x 是 array<int>。
+ *
+ *   ② **不动点迭代**：反复跑直到类型表不再变化，因此**与语句顺序无关**。
+ *      `y = x + 1; x = 1;` 也能推出 y 是 int。
+ *
+ * 本项目没有泛型函数、没有联合类型（FieldType 拒绝它们），所以是
+ * HM 的**精简版**：只需要「一阶合一」（nil 类型变量与具体类型的统一），
+ * 不需要 let-polymorphism 与 skolem 化。
+ *
+ * ## 收敛性
+ *
+ * 每个类型变量只会被推迟（pending）或绑定（bound）一次，且绑定后
+ * 不再变回 pending。类型变量数量有限，所以每轮迭代要么绑定至少一个
+ * 变量、要么整表不变 —— 迭代必然收敛（最多 n+1 轮，n = 类型变量数）。
+ */
+
+import type { FieldType } from "./field-type.js";
+import { sameShape, ignoreNullishField, fieldKindName } from "./field-types.js";
+import { resolveFieldRef, typeAtPathTolerant } from "./field-path.js";
+
+/* ══════════════ 类型变量 ══════════════ */
+
+/**
+ * 类型变量：一个「还不知道是什么」的槽。
+ *
+ * 与 FieldType 的其余 kind 不同，它**只存在于推导过程中**，绝不会进入
+ * 最终类型表 —— 推导结束时仍是 pending 的变量会被报成「类型无法确定」。
+ */
+export interface TypeVar {
+  readonly kind: "typevar";
+  /** 变量 id，报错信息里显示成 `?n`。 */
+  readonly id: number;
+  /** 这个变量代表「某个 array 的元素类型」/「某个 object 的字段类型」等。 */
+  readonly origin: string;
+}
+
+/** 推导期间的类型：FieldType 加上类型变量。 */
+export type InferredType = FieldType | TypeVar;
+
+export function isTypeVar(t: InferredType): t is TypeVar {
+  return (t as TypeVar).kind === "typevar";
+}
+
+/* ══════════════ 合一 ══════════════ */
+
+export interface UnifyError {
+  readonly left: string;
+  readonly right: string;
+  readonly reason: string;
+}
+
+/**
+ * 两个类型是否可合一；可合一时返回合并后的类型。
+ *
+ * ## 规则
+ *
+ *   类型变量 α 与任意 T  →  α := T（再把 T 里的 α 解开）
+ *   同 kind 的标量     →  通过
+ *   array              →  元素类型递归合一
+ *   object             →  字段集合必须相同，逐个合一
+ *   enum               →  取值集合必须相同
+ *   其它组合           →  失败
+ *
+ * ## nullish 的处理
+ *
+ * 可空性是**格的并（lub）**：非空 + 可空 = 可空。
+ * 这不报错 —— 「一处非空、一处可能为空」在业务上是常见的，
+ * 合并成可空是**正确且必要**的，与编译器的 join 语义一致。
+ */
+export function unify(
+  a: InferredType,
+  b: InferredType,
+  resolve: (v: TypeVar) => InferredType,
+): { ok: true; type: InferredType } | { ok: false; error: UnifyError } {
+  const l = isTypeVar(a) ? resolve(a) : a;
+  const r = isTypeVar(b) ? resolve(b) : b;
+
+  /* 变量对变量：任意一方绑定到另一方 */
+  if (isTypeVar(l) && isTypeVar(r)) {
+    if (l.id === r.id) return { ok: true, type: l };
+    return { ok: true, type: l };
+  }
+  if (isTypeVar(l)) return { ok: true, type: withNullish(r as FieldType, nullishOf(r as FieldType)) };
+  if (isTypeVar(r)) return { ok: true, type: withNullish(l as FieldType, nullishOf(l as FieldType)) };
+
+  /* 两边都是具体类型 */
+  const nullish = nullishOf(l) || nullishOf(r);
+
+  if (l.kind !== r.kind) {
+    return {
+      ok: false,
+      error: {
+        left: fieldKindName(l),
+        right: fieldKindName(r),
+        reason: `种类不同（${l.kind} vs ${r.kind}）`,
+      },
+    };
+  }
+
+  switch (l.kind) {
+    case "str":
+    case "int":
+    case "float":
+    case "bool":
+      return { ok: true, type: withNullish({ kind: l.kind }, nullish) };
+
+    case "enum": {
+      const rr = r as Extract<FieldType, { kind: "enum" }>;
+      const same =
+        l.values.length === rr.values.length &&
+        l.values.every((v) => rr.values.includes(v));
+      if (!same) {
+        return {
+          ok: false,
+          error: {
+            left: fieldKindName(l),
+            right: fieldKindName(rr),
+            reason: "枚举取值集合不同",
+          },
+        };
+      }
+      return { ok: true, type: withNullish({ kind: "enum", values: l.values }, nullish) };
+    }
+
+    case "array": {
+      const rr = r as Extract<FieldType, { kind: "array" }>;
+      const inner = unify(l.items, rr.items, resolve);
+      if (!inner.ok) return inner;
+      return {
+        ok: true,
+        type: withNullish({ kind: "array", items: inner.type as FieldType }, nullish),
+      };
+    }
+
+    case "object": {
+      const rr = r as Extract<FieldType, { kind: "object" }>;
+      const lk = Object.keys(l.fields);
+      const rk = Object.keys(rr.fields);
+      const missing = lk.filter((k) => !(k in rr.fields));
+      const extra = rk.filter((k) => !(k in l.fields));
+      if (missing.length > 0 || extra.length > 0) {
+        return {
+          ok: false,
+          error: {
+            left: fieldKindName(l),
+            right: fieldKindName(rr),
+            reason:
+              missing.length > 0
+                ? `右侧缺少字段 ${missing.join(", ")}`
+                : `左侧缺少字段 ${extra.join(", ")}`,
+          },
+        };
+      }
+      const fields: Record<string, FieldType> = {};
+      for (const k of lk) {
+        const u = unify(l.fields[k]!, rr.fields[k]!, resolve);
+        if (!u.ok) {
+          return {
+            ok: false,
+            error: {
+              left: fieldKindName(l),
+              right: fieldKindName(rr),
+              reason: `字段 ${k} 不一致：${u.error.reason}（${u.error.left} vs ${u.error.right}）`,
+            },
+          };
+        }
+        fields[k] = u.type as FieldType;
+      }
+      return { ok: true, type: withNullish({ kind: "object", fields }, nullish) };
+    }
+  }
+}
+
+function nullishOf(t: FieldType): boolean {
+  return t.nullish === true;
+}
+
+function withNullish(t: FieldType, nullish: boolean): FieldType {
+  if (!nullish) {
+    const { nullish: _drop, ...rest } = t;
+    return rest as FieldType;
+  }
+  return { ...t, nullish: true };
+}
+
+/* ══════════════ 类型环境 ══════════════ */
+
+export interface DeclareConflict {
+  readonly field: string;
+  readonly previous: FieldType;
+  readonly incoming: FieldType;
+  readonly reason: string;
+}
+
+/**
+ * 类型环境：字段 → 类型，外加一张「类型变量绑定表」。
+ *
+ * **唯一写入口是 `declare()`。** 所有冲突都在那里报，不会出现
+ * 「这张表记 int、那张表记 str」。
+ */
+export class TypeEnv {
+  /** 字段 → 已确定的类型（不含类型变量）。 */
+  private readonly fields = new Map<string, FieldType>();
+  /** 类型变量 id → 绑定（未绑定的变量不在表里 = pending）。 */
+  private readonly bound = new Map<number, InferredType>();
+  /** 迭代期间登记的「生产者」边：字段 ← 表达式，用于跨轮次求解。 */
+  private nextVarId = 0;
+
+  /** 本轮是否发生过任何变化（绑定变量 / 新登记字段）。 */
+  private changedFlag = false;
+
+  /** 报过的冲突（字段 → 说明），同一字段只报一次。 */
+  private readonly conflicts = new Map<string, DeclareConflict>();
+
+  /* ── 类型变量 ── */
+
+  /** 已被复用的类型变量（key → 变量），保证不动点迭代时同一位置拿到同一个。 */
+  private readonly varByKey = new Map<string, TypeVar>();
+
+  /**
+   * 新建一个类型变量。
+   *
+   * **不要推进 `changedFlag`** —— 变量只是「待定的槽」，它本身不构成
+   * 「类型表发生了变化」。若在这里标脏，每轮迭代都会新建变量 → 永远
+   * 判「有变化」→ 不动点不收敛（实测 reply_planned 32 轮仍未收敛）。
+   */
+  newVar(origin: string): TypeVar {
+    return { kind: "typevar", id: this.nextVarId++, origin };
+  }
+
+  /**
+   * 按**语法位置**复用类型变量。
+   *
+   * 不动点迭代会把同一段语句反复扫。若每次都给新变量，
+   * `x = []` 每轮都产生一个新的 `array<?n>`，类型表永远在变。
+   * 用位置做 key 后，同一处 `[]` 在整个推导过程中始终是同一个变量。
+   */
+  varAt(key: string, origin: string): TypeVar {
+    const hit = this.varByKey.get(key);
+    if (hit) return hit;
+    const v = this.newVar(origin);
+    this.varByKey.set(key, v);
+    return v;
+  }
+
+  /**
+   * 解开一个类型变量：沿绑定链走到尽头（union-find 的 `find`）。
+   *
+   * 为什么必须走到尽头而不是只跳一步：`α := β` 之后 β 才被绑到 int，
+   * 只跳一步会返回「未绑定的 β」，调用方据此判「β 未确定」—— 但事实是
+   * α 已经确定成 int 了。链式追踪 + **路径压缩**（把 α 直接改指终点）
+   * 让后续查找都是 O(1)。
+   */
+  resolve = (v: TypeVar): InferredType => {
+    /* 走到链的尽头，顺便收集路径做压缩 */
+    const path: number[] = [];
+    let cur: TypeVar = v;
+    const seen = new Set<number>();
+    for (;;) {
+      if (seen.has(cur.id)) break; /* 环（不该出现，防御） */
+      seen.add(cur.id);
+      const next = this.bound.get(cur.id);
+      if (!next) break;
+      path.push(cur.id);
+      if (!isTypeVar(next)) {
+        /* 到头了：把整条路径压到具体类型 */
+        for (const id of path) this.bound.set(id, next);
+        return next;
+      }
+      cur = next;
+    }
+    /* 尽头仍是未绑定变量 —— 把路径压到它（可 O(1) 命中） */
+    for (const id of path) this.bound.set(id, cur);
+    return cur;
+  };
+
+  /**
+   * 把一个类型变量绑定到具体类型。
+   *
+   * 已绑定过就做合一 —— 这保证「同一个变量被两次约束」时也一致。
+   */
+  bind(v: TypeVar, t: InferredType): { ok: true } | { ok: false; error: UnifyError } {
+    const cur = this.bound.get(v.id);
+
+    if (!cur) {
+      /*
+       * 路径压缩（union-find 式）：**立即**把 t 展开到最终形态再存。
+       *
+       * 只记 `α := β` 而不展开的话，`resolve(α)` 会返回未绑定的 β，
+       * 于是「α 到底是不是 int」要等 β 被绑才知道 —— 那让每次
+       * resolve 都退回多步跳转，且链一长就容易漏解。
+       *
+       * 压缩之后不变式很简单：**bound 里的值要么是具体类型，
+       * 要么是尚未绑定的变量**（后者表示「等它」）。
+       */
+      const resolved = isTypeVar(t) ? this.fullyResolve(t) : this.resolveDeep(t);
+
+      /* `α := α` 无意义 */
+      if (isTypeVar(resolved) && resolved.id === v.id) return { ok: true };
+
+      this.bound.set(v.id, resolved);
+
+      /*
+       * 绑定到一个「仍未确定」的变量不推进 changed —— 否则
+       * `α := β; β := α` 这类互相等待会永远判「有变化」，迭代不收敛。
+       * 等 β 真的绑到具体类型时，β 那次 bind 会推进 changed。
+       */
+      if (!isTypeVar(resolved)) this.changedFlag = true;
+      return { ok: true };
+    }
+
+    /* 已绑定过：与已有约束合一 */
+    const u = unify(cur, t, this.resolve);
+    if (!u.ok) return { ok: false, error: u.error };
+
+    /* 合一可能把「变量绑定到变量」进一步解成具体类型 —— 写回并压缩 */
+    if (isTypeVar(cur) || isTypeVar(t)) {
+      this.bound.set(v.id, u.type);
+      if (!isTypeVar(u.type)) this.changedFlag = true;
+    }
+    return { ok: true };
+  }
+
+  /** 反复解开，直到得到具体类型或未绑定的变量。 */
+  private fullyResolve(t: InferredType): InferredType {
+    let cur: InferredType = t;
+    const seen = new Set<number>();
+    while (isTypeVar(cur)) {
+      if (seen.has(cur.id)) return cur;
+      seen.add(cur.id);
+      const next = this.bound.get(cur.id);
+      if (!next) return cur;
+      cur = next;
+    }
+    /* 结构里可能还嵌着变量（array<α>），一并解开 */
+    return this.resolveDeep(cur as FieldType);
+  }
+
+  /** 递归解开结构中的类型变量；遇到未绑定变量就保留它。 */
+  private resolveDeep(t: InferredType): InferredType {
+    if (isTypeVar(t)) return this.fullyResolve(t);
+    if (t.kind === "array") {
+      const items = this.resolveDeep(t.items);
+      /*
+       * 元素仍是未绑定变量时**保留** `array<?n>` —— 外层形状已知。
+       * 类型变量本身留在 items 里，等后续使用求解。
+       */
+      return { ...t, items: items as FieldType };
+    }
+    if (t.kind === "object") {
+      /* 字段里未确定的保留成类型变量（与 array 同理） */
+      const fields = Object.fromEntries(
+        Object.entries(t.fields).map(([k, v]) => [k, this.resolveDeep(v)]),
+      ) as Record<string, FieldType>;
+      return { ...t, fields };
+    }
+    return t as FieldType;
+  }
+
+  /**
+   * 把一个（可能含变量的）推导结果**落定**成具体类型。
+   *
+   * ## 顶层变量 vs 结构里的变量
+   *
+   *   `?1`（顶层变量）      → null：连「是数组还是字符串」都不知道，
+   *                          没法进类型表。
+   *   `array<?1>`（结构里）  → **保留**：外层形状已知（是数组），
+   *                          只是元素类型待定，后续用到了会解出来。
+   *
+   * 后者必须保留，否则 `x = [];` 之后 `x ++ [1]` 就无从求解 ——
+   * 那正是类型变量存在的意义。
+   *
+   * 推导结束时若仍有未解变量，由调用方（materialize）报
+   * 「元素类型无法确定」，而不是在这里静默丢弃。
+   */
+  finalize(t: InferredType): FieldType | null {
+    const r = this.fullyResolve(t);
+    if (isTypeVar(r)) return null;
+    return r as FieldType;
+  }
+
+  /* ── 字段登记 ── */
+
+  get(field: string): FieldType | undefined {
+    return this.fields.get(field);
+  }
+
+  all(): ReadonlyMap<string, FieldType> {
+    return this.fields;
+  }
+
+  /**
+   * 登记一个字段的类型。**唯一的写入口。**
+   *
+   * 已存在时做合一：
+   *   合一成功 → 更新（可空性可能被放宽）
+   *   合一失败 → 记一条冲突，保留旧值（让后续检查能继续跑）
+   */
+  declare(field: string, t: InferredType, note?: string): DeclareConflict | null {
+    const final = this.finalize(t);
+    if (!final) {
+      /*
+       * 仍含未绑定变量 —— 本轮不登记，等下一轮（可能别的语句会绑定它）。
+       * 这不是错误，是不动点迭代的正常中间态。
+       */
+      return null;
+    }
+
+    const prev = this.fields.get(field);
+    if (!prev) {
+      this.fields.set(field, final);
+      this.changedFlag = true;
+      return null;
+    }
+
+    if (sameShape(ignoreNullishField(prev), ignoreNullishField(final))) {
+      /* 形状一致：合并可空性 */
+      const nullish = prev.nullish === true || final.nullish === true;
+      const merged: FieldType = nullish ? { ...prev, nullish: true } : prev;
+      if (merged.nullish !== prev.nullish) {
+        this.fields.set(field, merged);
+        this.changedFlag = true;
+      }
+      return null;
+    }
+
+    /* 形状冲突 */
+    if (this.conflicts.has(field)) return null;
+    const conflict: DeclareConflict = {
+      field,
+      previous: prev,
+      incoming: final,
+      reason: note ?? `${fieldKindName(prev)} 与 ${fieldKindName(final)} 不同`,
+    };
+    this.conflicts.set(field, conflict);
+    return conflict;
+  }
+
+  /** 直接写入（用于契约 / 函数注册表这类**权威来源**，它们不该冲突）。 */
+  seed(field: string, t: FieldType): void {
+    if (this.fields.has(field)) return;
+    this.fields.set(field, t);
+    this.changedFlag = true;
+  }
+
+  takeConflicts(): DeclareConflict[] {
+    return [...this.conflicts.values()];
+  }
+
+  /* ── 迭代控制 ── */
+
+  /** 取走并重置「本轮是否变化」标志。 */
+  takeChanged(): boolean {
+    const c = this.changedFlag;
+    this.changedFlag = false;
+    return c;
+  }
+
+  /**
+   * 跑不动点迭代。
+   *
+   * `pass` 是「扫一遍全部语句 / 节点」的函数。它会反复执行，
+   * 直到「没有新字段、没有新绑定、没有宽松化」为止。
+   *
+   * 上限 `maxRounds` 只是保险 —— 正常情况下类型变量有限，必然收敛。
+   */
+  fixpoint(pass: () => void, maxRounds = 32): { rounds: number; converged: boolean } {
+    for (let i = 1; i <= maxRounds; i++) {
+      this.takeChanged();
+      pass();
+      if (!this.takeChanged()) return { rounds: i, converged: true };
+    }
+    return { rounds: maxRounds, converged: false };
+  }
+
+  /* ── 表达式级别的合一 ── */
+
+  /**
+   * 合一两个类型；失败时返回错误说明。
+   *
+   * 与直接调 `unify()` 的区别：这里会**写回**变量绑定（`bind`），
+   * 所以 `array<?1>` 与 `array<int>` 合一之后，`?1` 真的变成 int，
+   * 后续再查 `x` 的元素类型就是 int 了。
+   */
+  unifyTypes(
+    a: InferredType,
+    b: InferredType,
+  ): { ok: true; type: InferredType } | { ok: false; error: UnifyError } {
+    /* 先把两边都解到「变量或结构」的形态 */
+    const u = unify(a, b, this.resolve);
+    if (!u.ok) return u;
+
+    /* 写回：a 是变量就绑它，b 是变量就绑 b */
+    if (isTypeVar(a)) {
+      const r = this.bind(a, b);
+      if (!r.ok) return { ok: false, error: r.error };
+    } else if (isTypeVar(b)) {
+      const r = this.bind(b, a);
+      if (!r.ok) return { ok: false, error: r.error };
+    } else if (a.kind === "array" && b.kind === "array") {
+      /* 元素类型里可能还有变量 —— 递归下去把它们绑掉 */
+      const inner = this.unifyTypes(a.items, b.items);
+      if (!inner.ok) return inner;
+    } else if (a.kind === "object" && b.kind === "object") {
+      for (const k of Object.keys(a.fields)) {
+        const bf = b.fields[k];
+        if (!bf) continue;
+        const inner = this.unifyTypes(a.fields[k]!, bf);
+        if (!inner.ok) return inner;
+      }
+    }
+    return { ok: true, type: u.type };
+  }
+
+  /** 解析一个（可能带点路径 / 下标）的字段路径。 */
+  typeAt(field: string): FieldType | null {
+    const direct = this.fields.get(field);
+    if (direct) return direct;
+    const ref = resolveFieldRef(field, (k) => this.fields.has(k));
+    const root = this.fields.get(ref.key);
+    if (!root) return null;
+    return typeAtPathTolerant(root, ref.rest.join("."));
+  }
+}

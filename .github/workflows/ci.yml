@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 引擎声明 node >= 22（z3-solver 的 WASM 与 node --test 的 glob 都需要）
+        node: ["22"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      # 各包按依赖顺序构建：schema → engine → helpers → dsl → traces
+      # （engine 的 d.ts 依赖 schema 的产物，dsl 依赖 engine）
+      - name: Build packages (dependency order)
+        run: |
+          set -e
+          # --force：不用增量信息。tsbuildinfo 会记住「已构建」，
+          # 若 dist 被清掉而 buildinfo 还在，tsc 会认为无需重建（实测踩过）。
+          npx tsc -b packages/schema packages/traces packages/helpers packages/engine packages/dsl --force
+
+      - name: Type check all packages
+        run: |
+          set -e
+          for p in schema traces helpers engine dsl; do
+            echo "::group::tsc $p"
+            npx tsc -p packages/$p/tsconfig.json --noEmit
+            echo "::endgroup::"
+          done
+
+      - name: Test
+        run: npx tsx --test packages/*/test/*.test.ts integration/*.test.ts
+
+      - name: Verify published artifacts resolve
+        run: |
+          set -e
+          for p in schema traces helpers engine dsl; do
+            test -f packages/$p/dist/index.js || { echo "missing dist for $p"; exit 1; }
+            test -f packages/$p/dist/index.d.ts || { echo "missing types for $p"; exit 1; }
+          done
+          echo "all packages have build output"
