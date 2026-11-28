@@ -353,7 +353,7 @@ class Lowerer {
           ...(argField(v, "system") ? { system_prompt: argField(v, "system") } : {}),
         },
         to: { text: first },
-        slots: { profile: argString(v, "profile") ?? "main" },
+        slots: llmSlots(v, "main"),
         ...(when ? { when } : {}),
       });
       return;
@@ -381,7 +381,7 @@ class Lowerer {
          * 下游引用 `planning.tags` 就找不到生产者。
          */
         to: { ns: first },
-        slots: { profile: argString(v, "profile") ?? "planner" },
+        slots: llmSlots(v, "planner"),
         ...(when ? { when } : {}),
       });
       return;
@@ -806,6 +806,61 @@ function argField(v: Extract<Expr, { kind: "call" }>, name: string): string {
 function argString(v: Extract<Expr, { kind: "call" }>, name: string): string | undefined {
   const a = v.args.find((x) => x.name === name);
   return a && a.value.kind === "string" ? a.value.value : undefined;
+}
+
+/** 调用的某个参数取数字字面量。 */
+function argNumber(v: Extract<Expr, { kind: "call" }>, name: string): number | undefined {
+  const a = v.args.find((x) => x.name === name);
+  return a && a.value.kind === "number" ? a.value.value : undefined;
+}
+
+/** 调用的某个参数取数字数组字面量（`backoffMs=[1000, 2000]`）。 */
+function argNumberArray(
+  v: Extract<Expr, { kind: "call" }>,
+  name: string,
+): number[] | undefined {
+  const a = v.args.find((x) => x.name === name);
+  if (!a || a.value.kind !== "array") return undefined;
+  const out: number[] = [];
+  for (const it of a.value.items) {
+    if (it.kind !== "number") return undefined;
+    out.push(it.value);
+  }
+  return out;
+}
+
+/**
+ * 从 `llm.*(...)` 的实参里取出**模型/重试槽位**。
+ *
+ * ## 为什么单独一个函数
+ *
+ * `llm.text` 与 `llm.object` 都要这套参数（`model` / `fallbackModel` /
+ * `maxAttempts` / `backoffMs`），抽出来避免两处各写一遍、日后只改一处。
+ *
+ * 全部可选：不填时引擎用 profile 的默认值（见 `LlmSlotsSchema` 的文档表）。
+ */
+function llmSlots(
+  v: Extract<Expr, { kind: "call" }>,
+  defaultProfile: string,
+): {
+  profile: string;
+  model?: string;
+  fallbackModel?: string;
+  maxAttempts?: number;
+  backoffMs?: number[];
+} {
+  const model = argString(v, "model");
+  const fallbackModel = argString(v, "fallbackModel");
+  const maxAttempts = argNumber(v, "maxAttempts");
+  const backoffMs = argNumberArray(v, "backoffMs");
+
+  return {
+    profile: argString(v, "profile") ?? defaultProfile,
+    ...(model !== undefined ? { model } : {}),
+    ...(fallbackModel !== undefined ? { fallbackModel } : {}),
+    ...(maxAttempts !== undefined ? { maxAttempts } : {}),
+    ...(backoffMs !== undefined ? { backoffMs } : {}),
+  };
 }
 
 function fieldOfExpr(e: Expr): string | null {

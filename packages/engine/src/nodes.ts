@@ -416,6 +416,29 @@ async function runLlm(
   const sys = buildSystemPrompt(node, input);
   if ("error" in sys) return err(fatalFailure(sys.error));
 
+  /*
+   * ## 空 prompt 必须拦在这里
+   *
+   * 模板渲染出空串（或几乎为空）时，若照直发给模型，模型只能靠 system
+   * prompt 里的示例去猜 —— 输出看起来「格式正确」，但内容与输入无关，
+   * **不报错、不崩、判定全错**。
+   *
+   * 实测踩过：`storedToDeclared` 漏传 `templateRefs` → prompt 节点推导不出
+   * inputs → 模板里的 `${input.query}` 全取不到 → user prompt 只有 1 个字符。
+   * 结果是同一份数据 3 次跑出 3 种档位判定，排查时先误判成「模型不稳定」。
+   *
+   * 这类错误是**定义问题**，重跑不会变好 → fatal。
+   */
+  if (user.trim().length === 0) {
+    return err(
+      fatalFailure(
+        `llm 节点 ${node.id} 的 user prompt 为空 —— ` +
+          `模板没有渲染出任何内容。通常是因为 prompt 节点没有订阅到字段` +
+          `（物化时漏传 \`templateRefs\`），或模板引用的字段全为空。`,
+      ),
+    );
+  }
+
   deps.setCurrentNode?.(node.id);
   const r = await deps.callLlm({
     profile: node.slots.profile,
