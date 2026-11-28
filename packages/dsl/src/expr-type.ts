@@ -101,7 +101,34 @@ export function typeOfAst(
       const first = typeOfAst(e.items[0]!, typeOfField, helperRet, env, aliases, report, unify, newVar);
       return first ? { kind: "array", items: first } : null;
     }
-    case "object": return null;
+    case "object": {
+      /*
+       * 对象字面量 —— 字段集**必须完全确定**。
+       *
+       * 语言没有动态字典：`x = {}` 之后 `x.anything` 必须报错，
+       * 而不是当成「任意键」。所以：
+       *
+       *   每个字段的类型都能推出 → 得到具体 object
+       *   字段值推不出          → 该字段用**类型变量**占位
+       *                           （不动点会把 `{a: []}` 的 ?n 解出来）
+       *
+       * 空对象 `{}` 得到 `object{}`（零个字段）—— 这不是「任意字典」，
+       * 而是一个**没有任何字段**的对象，取任何键都会报错。
+       * 与另一分支合并时由 `unify` 补全字段集。
+       */
+      const fields: Record<string, FieldType> = {};
+      for (const f of e.fields) {
+        const t = typeOfAst(f.value, typeOfField, helperRet, env, aliases, report, unify, newVar);
+        if (t) {
+          fields[f.key] = t;
+          continue;
+        }
+        /* 字段值推不出（如 `{a: []}`）→ 用位置稳定的类型变量占位 */
+        if (!newVar) return null;
+        fields[f.key] = newVar(`obj:${e.pos.line}:${e.pos.column}:${f.key}`, `对象字段 ${f.key}`);
+      }
+      return { kind: "object", fields };
+    }
     case "template": return { kind: "str" };
     case "attr": {
       /*

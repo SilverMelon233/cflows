@@ -616,7 +616,23 @@ function findUnbound(t: unknown, path: string): string | null {
     return findUnbound(node.items, path === "" ? "元素类型" : `${path} 的元素类型`);
   }
   if (node.kind === "object") {
-    for (const [k, v] of Object.entries(node.fields ?? {})) {
+    const fields = node.fields ?? {};
+
+    /*
+     * **空对象是不可确定的类型。**
+     *
+     * 语言没有动态字典 —— `x = {}` 之后 `x.anything` 会报错，所以
+     * 「零字段的对象」几乎从不等于作者的意图。它一定是漏了字段，
+     * 或者想写 `null`。
+     *
+     * 注意这与 `x = {}` 然后另一分支 `x = {a:1}` 不同：那种情况会被
+     * `unify` 判成字段集不同 → 冲突（也是对的，纯静态不允许扩展）。
+     */
+    if (Object.keys(fields).length === 0) {
+      return path === "" ? "字段集为空（不允许动态字典）" : `${path} 的字段集为空`;
+    }
+
+    for (const [k, v] of Object.entries(fields)) {
       const r = findUnbound(v, path === "" ? `字段 ${k}` : `${path} 的字段 ${k}`);
       if (r !== null) return r;
     }

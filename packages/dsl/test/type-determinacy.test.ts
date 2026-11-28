@@ -118,3 +118,71 @@ test("类型冲突：真正不同的元素类型", () => {
 test("类型冲突：int 与 str 的字段", () => {
   bad('x = 1;\nx = "s";\noutput.s = prompt `y`;', /冲突/);
 });
+/* ══════════════ 五、对象字面量：纯静态，不允许动态字典 ══════════════ */
+
+/**
+ * 语言没有动态字典 —— 对象的字段集必须在编译期**完全确定**。
+ *
+ * `x = {}` 之后取任何键都报错，所以「零字段对象」几乎从不等于作者的
+ * 意图（要么漏了字段，要么想写 null）。与空数组不同，它没有「由其他
+ * 分支补全」这回事：`{}` 与 `{a:1}` 字段集不同 → 冲突。
+ */
+
+test("空对象：单独出现 → 报错（不允许动态字典）", () => {
+  const e = errors("x = {};\noutput.s = prompt `y`;");
+  assert.ok(e.length > 0, "空对象应当报错");
+  assert.match(e.join("\n"), /字段集为空|类型无法确定/);
+});
+
+test("空对象：取任意键 → 报错", () => {
+  const e = errors("x = {};\noutput.s = prompt `${x.anything}`;");
+  assert.ok(e.length > 0, "不许把空对象当字典用");
+});
+
+test("对象：正常字面量通过", () => {
+  ok('x = {a: 1, b: "s"};\noutput.s = prompt `${x.b}`;');
+});
+
+test("对象：取不存在的键 → 报错（字段集静态可知）", () => {
+  const e = errors("x = {a: 1};\noutput.s = prompt `${x.b}`;");
+  assert.ok(e.length > 0, "x.b 不存在，必须报");
+  assert.match(e.join("\n"), /无法解析|x\.b/);
+});
+
+test("对象：字段值待定（`{a: []}`）→ 报错", () => {
+  const e = errors("x = {a: []};\noutput.s = prompt `y`;");
+  assert.ok(e.length > 0);
+  assert.match(e.join("\n"), /无法确定/);
+});
+
+test("对象：字段值可解（`{a: [1]}`）→ 通过", () => {
+  ok("x = {a: [1]};\noutput.s = prompt `${len(x.a)}`;");
+});
+
+/**
+ * `{}` 与 `{a:1}` 字段集不同 —— 这是**真冲突**，不是「空对象待补全」。
+ *
+ * 纯静态语言里，一个字段要么在所有分支都存在，要么就在类型上不存在。
+ */
+test("对象：两分支字段集不同 → 冲突", () => {
+  const e = errors(`
+if input.n > 0 {
+    x = {};
+} else {
+    x = {a: 1};
+}
+output.s = prompt \`y\`;
+`);
+  assert.ok(e.length > 0, "字段集不同必须报冲突");
+});
+
+test("对象：两分支完全一致 → 通过", () => {
+  ok(`
+if input.n > 0 {
+    x = {a: 1};
+} else {
+    x = {a: 2};
+}
+output.s = prompt \`\${x.a}\`;
+`);
+});
