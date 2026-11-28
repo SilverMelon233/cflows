@@ -29,4 +29,5 @@ export * from "./template-render.js";
 export * from "./template-refs.js";
 export * from "./template-ws.js";
 export * from "./preprocess.js";
+export * from "./emit.js";
 export * from "./template-check.js";

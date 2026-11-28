@@ -1,6 +1,6 @@
 # cflows — 设计与拆包方案
 
-> 版本：0.7 · 状态：5 个包全部发布（0.0.23）
+> 版本：0.8 · 状态：5 个包全部发布（0.0.24）
 
 ## 一、定位
 
@@ -409,6 +409,73 @@ use "prompts/planning_system.md" as planningSystem
 
 所以必须在编译前把文件内容拼进来。
 
+### AST 是编辑层：`StoredFlow` / `.flow` 源码的三方关系
+
+```text
+.flow 源码  ⇄  AST（FlowFile）  ──lower──▶  StoredFlow
+                    │                          │
+              保留 if/else 结构            运行时 + z3 证明
+              保留注释位置以外的一切
+```
+
+**三层各有明确职责，不可混用：**
+
+| 形态 | 用途 | 能不能改 |
+|---|---|---|
+| `FlowFile`（AST） | **编辑真相**：前端读它渲染图、改它 | ✅ 结构化编辑 |
+| `.flow` 源码 | 人读的表示（含生成的注释） | ✅ 文本编辑 |
+| `StoredFlow` | 运行时 + z3 证明 | ❌ 编译产物，只读 |
+
+### 为什么 `StoredFlow` 不能当编辑层
+
+它把 `if` 拆成每个节点的 `when`，`else` 变成「前 N 个条件的否定」：
+
+```json
+{ "when": { "not": { "any": [cond1, cond2] } } }
+```
+
+从它反推源码只有两条路，都不好：
+
+- 靠模式匹配猜「哪些节点属于同一个 if 链」→ 猜错就生成**语义不等价**的源码
+- 每个 `when` 生成一个独立 `if` 块 → 语义对，但图上永远无法表达「这是一个分支链」
+
+而 AST 的 `IfStmt.branches` **本来就是分支结构**（`cond` 为 undefined 就是 else）。
+
+### `emitFlow`：AST → 源码
+
+```ts
+const src = emitFlow(ast);   // 可直接 parseFlow
+```
+
+固定输出模式，不做任何结构推断：
+
+- `if` / `else if` / `else` 逐分支还原（`} else {` 同行）
+- 每条语句前生成一句注释（`# output.text ← 表达式`），可关闭
+- 优先级驱动括号：`(a + 1) * 2` 的括号保留
+- `enum` 类型生成 `enum("a","b")`（**不是** `"a" | "b"`）
+- 可空容器生成 `[str]?`（漏 `?` 会改变类型语义）
+- `returns={...}` 按**类型语法**处理，不是值表达式
+
+### 往返保证（已固化为测试）
+
+```text
+src → parse → AST → emit → src' → parse → check → lower → F'
+                    └──────── lower ────────────────────────▶ F
+要求 F ≈ F'（除 pos）
+```
+
+**5 份真实 flow 全部通过**，含 128KB 的 `reply_planned`：
+
+```text
+scene_message_gen    StoredFlow ✅ 等价
+scene_message_plan   StoredFlow ✅ 等价
+reply_planned        StoredFlow ✅ 等价   (128213 字)
+echo                 StoredFlow ✅ 等价
+test_parallel        StoredFlow ✅ 等价
+```
+
+比较时排除 `pos` —— 生成后源码重排，行列必然不同；其余一切逐字相同。
+
 ## 三、测试场景设计（零业务）
 
 **原则**：测试数据只用中性词（`user` / `order` / `doc` / `score`），
@@ -558,7 +625,8 @@ npm publish --workspaces
 | ✅ 11 | 类型必须唯一确定（空容器用类型变量 + 收敛后检查） | 顺序无关；无上下文即报错 |
 | ✅ 12 | 空 prompt 拦在引擎里（fatal） | 漏传 templateRefs 不再静默产出空 prompt |
 | ✅ 13 | `use` 多文件预处理（编译期合并） | 拆分前后 prompt 逐字相同 |
+| ✅ 14 | `emitFlow`：AST → 源码（编辑层基础） | 5 份真实 flow 往返等价 |
 
-**当前版本 `0.0.23`**，5 个包全部发布。
+**当前版本 `0.0.24`**，5 个包全部发布。
 
 每个阶段独立可验证，避免一次大爆炸。

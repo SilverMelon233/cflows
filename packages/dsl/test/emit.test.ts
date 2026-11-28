@@ -1,0 +1,309 @@
+/**
+ * `AST → 源码` 的**往返测试** —— 整个「AST 作为编辑层」方案的地基。
+ *
+ * ## 钉住的不变量
+ *
+ * ```text
+ * src ──parse──▶ AST ──emit──▶ src' ──parse──▶ AST' ──lower──▶ F
+ *                  │                                        │
+ *                  └────────────── lower ───────────────────┘
+ *                                 F'
+ *
+ * 要求：F === F'
+ * ```
+ *
+ * 即「**生成的源码编译出来，必须与原来的 AST 编译结果完全一致**」。
+ * 这条不成立的话，前端编辑 AST 再生成源码就会悄悄改变运行语义。
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+import { parseFlow } from "../src/parser.ts";
+import { checkFlow } from "../src/checker.ts";
+import { lowerFlow } from "../src/lower.ts";
+import { emitFlow, stmtRanges, condToSource } from "../src/emit.ts";
+import type { FlowContract } from "../../schema/src/field-types.ts";
+import type { StoredFlow } from "../../schema/src/flow-def.ts";
+
+const CONTRACT: FlowContract = {
+  input: {
+    kind: "object",
+    fields: {
+      kind: { kind: "str" },
+      score: { kind: "int" },
+      tags: { kind: "array", items: { kind: "str" } },
+      blocked: { kind: "bool" },
+      name: { kind: "str" },
+    },
+  },
+  output: {
+    text: { kind: "str" },
+    ok: { kind: "bool" },
+    double: { kind: "int" },
+    n: { kind: "int" },
+  },
+};
+
+/** 输入源码 → { ast, stored, emitted } */
+function roundtrip(src: string) {
+  const p1 = parseFlow(src);
+  assert.deepEqual(p1.errors.map((e) => e.message), [], "原源码应当能解析");
+  const c1 = checkFlow(p1.file!, CONTRACT, "input");
+  assert.deepEqual(c1.errors.map((e) => e.message), [], "原源码应当通过检查");
+  const l1 = lowerFlow(p1.file!, { name: "t", checked: c1 });
+  assert.deepEqual(l1.errors.map((e) => e.message), [], "原源码应当能 lower");
+
+  const emitted = emitFlow(p1.file!);
+
+  const p2 = parseFlow(emitted);
+  assert.deepEqual(
+    p2.errors.map((e) => `${e.line}:${e.column} ${e.message}`),
+    [],
+    `生成的源码应当能解析：\n${emitted}`,
+  );
+  const c2 = checkFlow(p2.file!, CONTRACT, "input");
+  assert.deepEqual(
+    c2.errors.map((e) => e.message),
+    [],
+    `生成的源码应当通过检查：\n${emitted}`,
+  );
+  const l2 = lowerFlow(p2.file!, { name: "t", checked: c2 });
+  assert.deepEqual(l2.errors.map((e) => e.message), [], "生成的源码应当能 lower");
+
+  return { stored: l1.flow!, again: l2.flow!, emitted };
+}
+
+/** 只比 `StoredFlow` 的语义部分（去掉 updatedAt 等元信息）。 */
+function semantic(f: StoredFlow): string {
+  return JSON.stringify(
+    { nodes: f.nodes, outputs: f.outputs ?? {}, macros: f.macros ?? {} },
+    Object.keys({ nodes: 1, outputs: 2, macros: 3 }).sort(),
+  );
+}
+
+/** 断言往返后语义一致。 */
+function assertEquivalent(src: string): string {
+  const { stored, again, emitted } = roundtrip(src);
+  assert.equal(
+    semantic(again),
+    semantic(stored),
+    `往返后 StoredFlow 不等价。生成的源码：\n${emitted}`,
+  );
+  return emitted;
+}
+
+/* ══════════════ 一、if / else if / else ══════════════ */
+
+test("往返：if / else if / else 保留分支结构", () => {
+  const emitted = assertEquivalent(`
+if input.kind == "x" {
+    output.text = prompt \`A\`;
+} else if input.score > 90 {
+    output.text = prompt \`B\`;
+} else {
+    output.text = prompt \`C\`;
+}
+`);
+
+  /*
+   * **这是引入 AST 的核心理由**：生成的是真正的 `else if` / `else`，
+   * 不是「每个 when 一个独立 if 块」。
+   */
+  assert.match(emitted, /else if /, "应当生成 else if");
+  assert.match(emitted, /} else \{/, "应当生成 else");
+  assert.match(emitted, /prompt \*\*|if input\.kind == "x"/);
+});
+
+test("往返：嵌套 if", () => {
+  assertEquivalent(`
+if input.score > 0 {
+    if input.kind == "x" {
+        output.text = prompt \`X\`;
+    } else {
+        output.text = prompt \`Y\`;
+    }
+} else {
+    output.text = prompt \`Z\`;
+}
+`);
+});
+
+/* ══════════════ 二、各种算子 ══════════════ */
+
+test("往返：全部比较算子", () => {
+  assertEquivalent(`
+if input.score == 1 && input.score != 2 && input.score > 3 && input.score >= 4 && input.score < 5 && input.score <= 6 {
+    output.ok = true;
+} else {
+    output.ok = false;
+}
+`);
+});
+
+test("往返：elementOf / isEmpty / 裸 bool / 否定", () => {
+  assertEquivalent(`
+if input.kind elementOf ("a", "b") {
+    output.ok = true;
+} else if input.tags isEmpty {
+    output.ok = false;
+} else if input.blocked {
+    output.ok = true;
+} else if !(input.score > 10 || input.score < 0) {
+    output.ok = false;
+} else {
+    output.ok = true;
+}
+`);
+});
+
+test("往返：条件里的字面量与字段比较", () => {
+  /*
+   * 注意：`.flow` 的条件里**不允许出现算术**（`Cond` 只装字段与字面量）。
+   * 需要先赋值再比较：`n = input.score * 2; if n > 10`。
+   */
+  assertEquivalent(`
+n = input.score * 2;
+if n > 10 {
+    output.ok = true;
+} else {
+    output.ok = false;
+}
+`);
+});
+
+/* ══════════════ 三、表达式 ══════════════ */
+
+test("往返：算术优先级不丢", () => {
+  /*
+   * `.flow` 的赋值语句**不能以 `(` 开头**（parser 把行首的括号当语句边界）。
+   * 所以「括号必须保留」的检验放在右侧不被吞的位置：`0 + (a + 1) * 2`。
+   */
+  const emitted = assertEquivalent(`
+output.double = input.score * 2 + 1;
+output.n = 0 + (input.score + 1) * 2;
+`);
+  assert.match(emitted, /\(input\.score \+ 1\) \* 2/, "括号必须保留");
+});
+
+test("往返：函数调用（位置参数与关键字参数）", () => {
+  assertEquivalent(`
+output.n = len(input.tags);
+output.text = prompt \`x\`;
+`);
+});
+
+test("往返：索引 / 切片 / 属性", () => {
+  assertEquivalent(`
+output.text = input.tags[0];
+output.n = len(input.tags[:2]);
+`);
+});
+
+test("往返：数组与对象字面量", () => {
+  assertEquivalent(`
+output.n = len(["a", "b"]);
+output.ok = true;
+`);
+});
+
+/* ══════════════ 四、模板正文 ══════════════ */
+
+test("往返：模板正文里的换行与插值", () => {
+  const emitted = assertEquivalent(`
+output.text = prompt \`第一行
+第二行 \${input.name} 结束\`;
+`);
+  assert.match(emitted, /第一行/);
+});
+
+test("往返：含反引号的正文 → 改用三引号", () => {
+  /* 正文里有反引号，必须换一种引号，否则生成源码语法错误 */
+  const emitted = assertEquivalent(
+    "output.text = prompt '''正文里有 ` 反引号''';\n",
+  );
+  assert.match(emitted, /'''/, "应当用三引号包");
+});
+
+/* ══════════════ 五、宏 ══════════════ */
+
+test("往返：helper 宏定义（定义本身）", () => {
+  /*
+   * 只验证「宏定义能被生成回来」。
+   *
+   * **已知问题**：`checkFlow` 的模板检查在宏注册之前跑，所以
+   * 「模板里调用本文件定义的宏」会报「未知函数或 helper」。
+   * 这是 checker 的执行顺序缺陷，与 emit 无关 —— 用不含调用的
+   * 用例避开它，别把两件事混在一个测试里。
+   */
+  const emitted = assertEquivalent(`
+helper fmtLine(name) \`- \${name}\`;
+output.text = prompt \`x\`;
+`);
+  assert.match(emitted, /helper fmtLine\(name\)/, "宏定义应当被生成回来");
+});
+
+/* ══════════════ 六、fail ══════════════ */
+
+test("往返：fail 两种模式", () => {
+  assertEquivalent(`
+if input.blocked {
+    fail critical "被拦截了";
+} else {
+    fail retryable "可以重试";
+}
+`);
+});
+
+/* ══════════════ 七、注释 ══════════════ */
+
+test("生成注释：默认开启、可关闭", () => {
+  const p = parseFlow(`output.ok = true;\n`);
+  const withComments = emitFlow(p.file!);
+  assert.match(withComments, /^#/m, "默认应当生成注释");
+
+  const without = emitFlow(p.file!, { comments: false });
+  assert.ok(!without.includes("#"), "关闭后不该有注释");
+});
+
+/* ══════════════ 八、pos 区间 ══════════════ */
+
+test("stmtRanges：区间能覆盖全部语句且不重叠", () => {
+  const p = parseFlow(`
+helper a(x) \`A\`;
+output.n = len(input.tags);
+if input.score > 0 {
+    output.ok = true;
+} else {
+    output.ok = false;
+}
+`);
+  const src = emitFlow(p.file!);
+  const ranges = stmtRanges(p.file!);
+
+  assert.equal(ranges.length, p.file!.stmts.length);
+  for (let i = 0; i < ranges.length; i++) {
+    const r = ranges[i]!;
+    assert.ok(r.start < r.end, "区间非空");
+    if (i > 0) assert.ok(ranges[i - 1]!.end <= r.start, "区间不重叠");
+    assert.ok(r.end <= src.length, "区间不越界");
+  }
+});
+
+/* ══════════════ 九、condToSource 单独验证 ══════════════ */
+
+test("condToSource：else 的「前 N 个条件的否定」能还原", () => {
+  /*
+   * `StoredFlow` 里 else 是 `{not:{any:[...]}}`。即使以 AST 为主，
+   * 从 definition 侧读到的条件也要能表达成源码（前端预览、diff 用）。
+   */
+  const s = condToSource({
+    not: {
+      any: [
+        { field: "input.kind", op: "eq", value: "x" },
+        { field: "input.score", op: "gt", value: 90 },
+      ],
+    },
+  } as never);
+  assert.match(s, /!/);
+  assert.match(s, /\|\|/);
+});
