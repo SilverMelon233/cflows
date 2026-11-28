@@ -1,6 +1,6 @@
 # cflows — 设计与拆包方案
 
-> 版本：0.1 草案 · 状态：骨架已建、traces 已发布验证
+> 版本：0.2 · 状态：5 个包全部发布（0.0.9）
 
 ## 一、定位
 
@@ -64,7 +64,8 @@ dsl         → schema, engine, zod, chevrotain
 | `field-type` | `FieldType` 联合类型（str/int/float/bool/enum/array/object + nullish）、zod schema、JSON Schema 双向转换、`normalizeMissing` |
 | `field-types` | 表操作：`typeAtPath`、`resolveInTable`、`sameShape`、`canonicalField`、`fieldKindName` |
 | `field-path` | 路径解析：最长前缀匹配、`arr[0]` 归一、`drillValue` |
-| `cond` | 8 个算子（`eq/ne/gt/gte/lt/lte/elementOf/subsetOf`）的定义 + 运行期求值 |
+| `cond` | **算子**（`eq/ne/gt/gte/lt/lte/elementOf/isEmpty`）的定义 + 运行期求值 |
+| `builtin-fns` | **内建函数**（`len` / `subsetOf`）：值位置可用，无 z3 编码 |
 | `cond-check` | 条件语义检查（算子 × 字段类型） |
 | `type-env` | `TypeEnv`：unification、union-find 路径压缩、不动点迭代 |
 | `node-kind` | 节点种类常量 |
@@ -107,6 +108,80 @@ dsl         → schema, engine, zod, chevrotain
 | `trace` | `Trace` / `NodeTrace` / `NodeDetail` / `TraceEvent` + 序列化 |
 | `llm` | `LlmPolicy` / `LlmAttempt` / `RetryAction`（纯类型） |
 
+## 二·五、表达式与条件的四层模型
+
+这是整个语言的核心抽象，**理解它才能理解为什么某些写法在某个位置可用**。
+
+有四个名字很像、职责完全不同的东西：
+
+| 名称 | 是什么 | 出现在哪 | 能进 z3 |
+|---|---|---|---|
+| `Expr` | **通用表达式**（值、比较、逻辑、集合、调用全在一起） | 任何值位置、模板 | — |
+| `CondExpr` | `Expr` 里能当 `if` 条件的那部分（布尔子集**别名**） | 仅 `IfStmt.cond` | — |
+| `Cond` | **存储形态**：`{field, op, value/values/otherField}` | `StoredFlow` 节点的 `when` | ✅ |
+| helper | 模板层的纯函数 | 仅 `${...}` | ❌ |
+
+### 为什么 `Cond` 必须存在（不能直接用 `Expr`）
+
+`Cond` 是**持久化形态** —— 它进数据库、进快照、进 z3 编码器。z3 证明依赖这个
+扁平结构来枚举字面量、建字段 domain：
+
+```ts
+{ field: "score", op: "gt", value: 60 }     // 能编码
+```
+
+如果 `when` 直接存 `Expr` 树，等于重写整个证明器（要支持任意表达式的 SMT 编码）。
+所以边界划在：**语法层统一为 `Expr`，存储层收敛为 `Cond`**。
+
+### 三层「可用的函数」
+
+| 层 | 例子 | 位置 | 有 z3 编码 | 走注册表 |
+|---|---|---|---|---|
+| 算子 | `x > 0`、`xs elementOf ys`、`xs isEmpty` | `if` 条件 | ✅ | 否（语言内置） |
+| 内建函数 | `len(x)`、`subsetOf(xs, ys)` | 值位置 / 模板 | ❌ | 否（语言内置） |
+| helper | `fmtDateTime(t)`、`profileBasic(p)` | 仅模板 `${...}` | ❌ | ✅ 宿主注册 |
+
+**一句话**：算子 = 有 z3 编码的函数。没有编码的（`len`、`subsetOf`）降级成内建函数，
+结果赋给字段后再判断：
+
+```text
+ok = subsetOf(tags, ["a","b"]);   # 值位置，能赋值
+if ok { ... }                      # ok 是 bool 字段，z3 完全可编码
+```
+
+### `subsetOf` 为什么从算子降级
+
+它原本是算子，但 `encode: () => null` —— 字面量形态根本无法编码。用它做条件会让
+覆盖证明失效（误报 not-exhaustive）。降级后语义更清晰且**能进证明**。
+
+### `len` 为什么是内建函数而不是算子
+
+array 在 z3 里是 **set codec**（一组成员布尔），**没有「长度」概念**，无法编码。
+所以 `len` 只能在值位置用；条件里判空要写 `xs isEmpty`（有编码）或
+`n = len(xs); if n > 0`（赋值后比较）。
+
+### 模板条件 = 通用表达式
+
+模板 `${if ...}` 是**立即求值**的（`evalValue`），不经过 `Cond`、不进 z3。
+所以它的限制只来自「表达式语法」：
+
+```text
+${if a + b > 5}          ✅ 算术（重构前解析失败）
+${if xs isEmpty}         ✅ 一元算子（重构前解析失败）
+${if len(xs) > 0}        ✅ 函数调用
+```
+
+而 flow 的 `if` 必须能落进 `Cond`：
+
+```text
+if a + b > 5 { }         ❌ 算术结果没有 Cond 槽位
+if len(xs) > 0 { }       ❌ 同上
+if xs isEmpty { }        ✅ 有算子编码
+```
+
+这条规则由 `dsl/cond-encodable.ts` **单点判定**，checker 与 lower 共用，
+所以报错时机在检查阶段（而不是 lower 阶段）。
+
 ## 三、测试场景设计（零业务）
 
 **原则**：测试数据只用中性词（`user` / `order` / `doc` / `score`），
@@ -142,8 +217,11 @@ dsl         → schema, engine, zod, chevrotain
 | **z3 互斥** | 两个 when 有交集 → 报冲突并给出反例 |
 | **z3 穷尽** | when 不覆盖全部取值 → 报缺口 |
 | **z3 可达** | 响应字段无生产者 → 报不可达 |
-| **z3 不可编码** | `subsetOf` 字面量 → 互斥取 over、覆盖取 under（防假通过） |
+| **z3 不可编码** | 无编码算子 → 互斥取 over、覆盖取 under（防假通过） |
 | z3 未安装 | 发布校验给出可操作错误；运行期不受影响 |
+| **isEmpty 运行期** | 空数组/空串 → true；非空 → false（曾恒 false） |
+| **isEmpty z3** | 与 elementOf 互斥；与自身否定穷尽；与 elementOf 不穷尽 |
+| **模板 helper 引用** | 未注册 → 拒绝发布；未注入能力 → 跳过 |
 
 ### `cflows-dsl`
 
@@ -161,6 +239,11 @@ dsl         → schema, engine, zod, chevrotain
 | 模板：空白规则 | 10 组用例与 Handlebars standalone 逐字符一致 |
 | 模板：原生运算符 | `==` / `&&` / `!` 与引擎 cond 同语义 |
 | 模板：固化基准 | 25 个用例渲染输出逐字符比对 |
+| **条件模型：模板通用表达式** | `${if a + b > 5}` / `${if xs isEmpty}` 可用（重构前解析失败） |
+| **条件模型：flow if 需可编码** | `if len(xs) > 0` / `if subsetOf(...)` 被拒 |
+| **条件模型：布尔可赋值** | `ok = xs isEmpty` → `assign` + `expr` |
+| **逻辑操作数是任意表达式** | `a.x && a.y`（带投影的调用）不短路成 false |
+| **内建函数类型检查** | `len(int)` 被拒、`subsetOf` 两侧必须标量数组 |
 
 ### `cflows-traces`
 
@@ -233,9 +316,13 @@ npm publish --workspaces
 | 阶段 | 内容 | 验证 |
 |---|---|---|
 | ✅ 1 | 建仓库（public）+ 骨架 + traces 包 | 发布 → 安装 → import 通过 |
-| 2 | `cflows-schema` | schema 包单测全绿 |
-| 3 | `cflows-engine` | engine 包单测全绿（含 z3） |
-| 4 | `cflows-dsl` | dsl 包单测全绿 |
-| 5 | 本仓库改为依赖发布版 | 614 单测 + 5 个验证脚本全绿 |
+| ✅ 2 | `cflows-schema` | schema 包单测全绿 |
+| ✅ 3 | `cflows-engine` | engine 包单测全绿（含 z3） |
+| ✅ 4 | `cflows-dsl` | dsl 包单测全绿 |
+| ✅ 5 | 本仓库改为依赖发布版 | 616 单测 + 5 个验证脚本全绿 |
+| ✅ 6 | 条件统一为 `Expr`（见二·五节） | cflows 107 测试全绿 |
+| ✅ 7 | `subsetOf` 降级为内建函数、`isEmpty` 成为算子 | 三层模型落地 |
+
+**当前版本 `0.0.9`**，5 个包全部发布。
 
 每个阶段独立可验证，避免一次大爆炸。

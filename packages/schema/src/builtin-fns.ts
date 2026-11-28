@@ -163,6 +163,9 @@ export const BUILTIN_FNS: Record<string, BuiltinFn> = {
   },
 };
 
+/** 全部内建函数名（供「模板里可用的名字」这类检查使用）。 */
+export const BUILTIN_FN_NAMES: readonly string[] = Object.keys(BUILTIN_FNS);
+
 /** 是否是内建函数名。 */
 export function isBuiltinFn(name: string): boolean {
   return Object.prototype.hasOwnProperty.call(BUILTIN_FNS, name);

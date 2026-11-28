@@ -80,7 +80,7 @@ const contract: FlowContract = {
 ## 三、编译 `.flow` 源码
 
 ```ts
-import { parseFlow } from "@silvermelon233/cflows-dsl";
+import { parseFlow, evalValue } from "@silvermelon233/cflows-dsl";
 import { checkFlow } from "@silvermelon233/cflows-dsl";
 import { lowerFlow } from "@silvermelon233/cflows-dsl";
 import { toDeclared } from "@silvermelon233/cflows-engine";
@@ -100,29 +100,34 @@ if (lowered.errors.length > 0) throw new Error(lowered.errors[0].message);
 // ④ 物化成可执行节点
 const declared = toDeclared(lowered.flow!, {
   contract,
+  /* 模板读了哪些字段 → prompt 节点的 inputs */
   templateRefs: (tpl) => ({
     fields: templateFieldRefs(tpl),
     locals: templateLocalNames(tpl),
   }),
+  /*
+   * 表达式 AST → 求值闭包。**必填**（只要 flow 里有表达式赋值）。
+   *
+   * `ok = x isEmpty` / `n = len(xs)` 这类 lower 成 `assign.expr`，
+   * 运行期要靠它求值。engine 不依赖 dsl，所以由你注入。
+   */
+  compileExpr: (ast) => (read) => evalValue(ast as never, {}, read),
 });
 ```
 
-### 有状态的编译上下文（可选，更省事）
+### 三个步骤各自返回什么
 
-```ts
-import { createCompiler } from "@silvermelon233/cflows-dsl";
+没有「一站式 compiler」封装 —— 每一步都是独立纯函数，错误就地返回：
 
-const compiler = createCompiler({ contract, inputKey: "input.history" });
+| 步骤 | 返回 | 错误形态 |
+|---|---|---|
+| `parseFlow(src)` | `{ file, errors }` | `ParseError[]`（`line` / `column` / `message`） |
+| `checkFlow(file, contract, inputKey)` | `{ errors, types }` | `CheckError[]` + `hint` |
+| `lowerFlow(file, { name, checked })` | `{ flow, errors }` | `LowerError[]` |
 
-const result = compiler.compile(source);
-if (result.isErr()) {
-  // 结构化错误：阶段（parse/check/lower）+ 行列 + 提示
-  for (const d of result.error.diagnostics) {
-    console.error(`${d.stage} ${d.line}:${d.column} ${d.message}`);
-  }
-}
-const flow = result.value;   // DeclaredFlow，可直接 run
-```
+自己串起来只要十行（见上一节）。这样做的理由：每一步的输入输出都是
+**纯数据**，调用方可以只跑其中一步（编辑器的高亮只需要 parse，CI 只需要
+check + verify）。
 
 ## 四、运行
 
@@ -147,13 +152,35 @@ if (outcome.isOk()) {
 | 存储 | 不实现 | 存 `StoredFlow`（MySQL / Redis / 文件…） |
 | trace | 只定义格式 | 采集 + 上传 |
 
-## 五、注册 function 与 helper
+## 五、注册 function 与 helper（以及语言内置的两层）
 
-两套注册表，职责不同：
+有些东西**不需要注册**，它们属于语言本身：
+
+| | 算子 | 内建函数 | function | helper |
+|---|---|---|---|---|
+| 例子 | `x > 0`、`xs elementOf ys`、`xs isEmpty` | `len(x)`、`subsetOf(xs, ys)` | `kb.search(query=q)` | `${fmtDate(t)}` |
+| 用在哪 | **只能**在 `if` 条件 | 值位置 / 模板 | `.flow` 语句 | 仅模板 |
+| 有 z3 编码 | ✅ | ❌ | — | ❌ |
+| 产生节点 | 否（进 `when`） | 否（一次求值） | 是（进 DAG） | 否 |
+| 需要注册 | 否 | 否 | ✅ | ✅ |
+| 可以是异步 | 否 | 否 | ✅ | 否 |
+
+**算子 = 有 z3 编码的函数。** 没有编码的（`len` / `subsetOf`）是内建函数：
+结果赋给字段后再判断，就重新变得可编码了。
+
+```text
+ok = subsetOf(tags, ["a","b"]);   # 内建函数，值位置
+if ok { ... }                      # bool 字段，z3 能证明
+```
+
+> 内建函数**不能直接做 `if` 条件** —— 它没有 `Cond`（存储形态）的槽位。
+> 这条由 `cond-encodable.ts` 单点判定，checker 阶段就报错。
+
+### function 与 helper 的区别
 
 | | function | helper |
 |---|---|---|
-| 用在哪 | `.flow` **语句**：`x = kb.search(query=q)` | **模板**：`${len(x)}` |
+| 用在哪 | `.flow` **语句**：`x = kb.search(query=q)` | **模板**：`${fmtDate(t)}` |
 | 产生节点 | 是（`function` 节点，进 DAG） | 否（纯值变换，渲染时求值） |
 | 可以是异步 | 是（`Promise<Result>`） | 否（同步纯函数） |
 | 失败语义 | 节点失败（可重试/致命） | 无（返回兜底值） |
@@ -196,13 +223,14 @@ import { defineHelper, listHelpers, getHelper, helperSignature, helperNames }
   from "@silvermelon233/cflows-helpers";
 import { z } from "zod";
 
-export const len = defineHelper("len", (v: unknown): number => {
-  if (Array.isArray(v)) return v.length;
-  if (typeof v === "string") return v.length;
-  if (v && typeof v === "object") return Object.keys(v).length;
-  return 0;
-}, { args: [z.unknown()], returns: z.number() });
+export const fmtDate = defineHelper("fmtDate", (v: unknown): string => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(v ?? ""));
+  return m ? `${Number(m[2])}月${Number(m[3])}日` : "";
+}, { args: [z.string()], returns: z.string() });
 ```
+
+> **不要重复实现 `len`** —— 它已是语言内建函数（见上一节）。
+> 在 helper 里再注册一份会造成两套语义（内建优先，helper 永远走不到）。
 
 **注册时会校验**：返回类型必须是**具体类型**（不许 `any` / `unknown` /
 union / optional）—— 它参与外层表达式的类型推导。入参可以宽（`z.unknown()`
@@ -212,9 +240,9 @@ union / optional）—— 它参与外层表达式的类型推导。入参可以
 
 ```ts
 listHelpers();                    // [{ name, fn, types }, ...]
-getHelper("len");                 // { name, fn, types }
-helperSignature("len");           // "len(arg1: unknown) -> number"
-helperNames();                    // ["len", ...]
+getHelper("fmtDate");             // { name, fn, types }
+helperSignature("fmtDate");       // "fmtDate(arg1: string) -> string"
+helperNames();                    // ["fmtDate", ...]
 helperTypesAll();                 // Map<string, HelperTypes>
 helperMap();                      // { name: fn } —— 交给模板渲染器
 ```
@@ -228,12 +256,97 @@ helper 是**表达式里的纯函数**（无依赖、瞬时、不进 trace）。
 ## 六、发布期校验
 
 ```ts
-import { verifyForPublish } from "@silvermelon233/cflows-engine";
+import { verifyStoredFlowForPublish } from "@silvermelon233/cflows-engine";
+import { templateHelperCalls } from "@silvermelon233/cflows-dsl";
+import { BUILTIN_FN_NAMES } from "@silvermelon233/cflows-schema";
+import { helperNames } from "@silvermelon233/cflows-helpers";
 
-const r = await verifyForPublish(flow, contract);
-if (r.isErr()) throw new Error(r.error);
-// 内含：结构检查 + 模板 helper 校验 + z3 覆盖/互斥/可达性证明
+const r = await verifyStoredFlowForPublish(flow, {
+  contract,
+
+  /* 物化需要（见第三节） */
+  templateRefs: (tpl) => ({
+    fields: templateFieldRefs(tpl),
+    locals: templateLocalNames(tpl),
+  }),
+  /* 表达式赋值需要：AST → 求值闭包 */
+  compileExpr: (ast) => (read) => evalValue(ast as never, {}, read),
+
+  /*
+   * 模板 helper 检查（可选，但强烈建议）。
+   *
+   * 引擎负责**判定**「名字未注册」，能力由你注入 —— engine 不依赖 dsl，
+   * 所以「模板里调了哪些 helper」必须由你解析。
+   */
+  availableHelpers: [...helperNames(), ...BUILTIN_FN_NAMES],
+  templateHelpers: (tpl) => templateHelperCalls(tpl).map((c) => c.helper),
+});
+
+if (r.isErr()) throw new Error(r.error.reason);
+// 内含：模板 helper 引用 + 结构检查 + 类型 + z3 覆盖/互斥/可达性证明
 ```
+
+### 一个完整可运行的例子
+
+```ts
+import { parseFlow, checkFlow, lowerFlow, evalValue,
+         templateFieldRefs, templateLocalNames, templateHelperCalls }
+  from "@silvermelon233/cflows-dsl";
+import { toDeclared, verifyStoredFlowForPublish } from "@silvermelon233/cflows-engine";
+import { BUILTIN_FN_NAMES, type FlowContract } from "@silvermelon233/cflows-schema";
+
+const contract: FlowContract = {
+  input: { kind: "object", fields: { score: { kind: "int" }, name: { kind: "str" } } },
+  output: { label: { kind: "str" }, doubled: { kind: "int" } },
+};
+
+const src = `
+doubled = input.score * 2;          # 表达式赋值 → assign.expr
+if doubled > 10 {                    # 条件：字段比较，可进 z3
+    output.label = prompt \`high \${input.name}\`;
+} else {
+    output.label = prompt \`low\`;
+}
+`;
+
+const parsed = parseFlow(src);
+const checked = checkFlow(parsed.file!, contract, "input");
+const lowered = lowerFlow(parsed.file!, { name: "demo", checked });
+
+const ctx = {
+  contract,
+  templateRefs: (tpl: string) => ({
+    fields: templateFieldRefs(tpl),
+    locals: templateLocalNames(tpl),
+  }),
+  compileExpr: (ast: unknown) => (read: (f: string) => unknown) =>
+    evalValue(ast as never, {}, read),
+};
+
+const declared = toDeclared(lowered.flow!, ctx);
+const verified = await verifyStoredFlowForPublish(lowered.flow!, {
+  ...ctx,
+  availableHelpers: [...BUILTIN_FN_NAMES],
+  templateHelpers: (tpl) => templateHelperCalls(tpl).map((c) => c.helper),
+});
+// 两者都应成功
+```
+
+> **注意**：`doubled` 这类**中间字段**的类型来自某个生产者（这里是表达式赋值
+> 本身 —— `input.score * 2` 推出 int）。契约只声明 `output.*` 与 `input`。
+
+### 为什么要注入而不是内置
+
+engine 的依赖图是 `dsl → engine`（`lower` 的产物是 engine 的类型）。
+如果 engine 反过来依赖 dsl，就成环了。所以凡是**需要语法解析**的能力，
+一律由调用方注入：
+
+| 注入点 | 用途 | 来自 |
+|---|---|---|
+| `templateRefs` | 模板读了哪些字段（prompt 节点的 inputs） | `cflows-dsl` |
+| `compileExpr` | 表达式 AST → 求值闭包（`assign.expr`） | `cflows-dsl` 的 `evalValue` |
+| `resolveFunction` | 函数声明（推导 function 节点输出类型） | 宿主注册表 |
+| `availableHelpers` / `templateHelpers` | 模板 helper 引用检查 | 宿主 + `cflows-dsl` |
 
 z3 是**必需依赖**，模块加载时 eager 初始化。加载失败抛 `Z3UnavailableError`
 （明确是环境问题，不是 flow 定义问题）。
@@ -243,8 +356,9 @@ z3 是**必需依赖**，模块加载时 eager 初始化。加载失败抛 `Z3Un
 ```ts
 import { z } from "zod";
 import { fromJsonSchema, type FlowContract } from "@silvermelon233/cflows-schema";
-import { createCompiler, renderTemplateSource } from "@silvermelon233/cflows-dsl";
-import { runDeclaredFlow, verifyForPublish } from "@silvermelon233/cflows-engine";
+import { parseFlow, checkFlow, lowerFlow, evalValue, renderTemplateSource,
+         templateFieldRefs, templateLocalNames } from "@silvermelon233/cflows-dsl";
+import { runDeclaredFlow, verifyStoredFlowForPublish } from "@silvermelon233/cflows-engine";
 
 const contract: FlowContract = {
   input: fromJsonSchema(
@@ -258,14 +372,29 @@ input input;
 output.greeting = prompt 'Hello, \${input.name}!';
 `;
 
-// 编译
-const compiled = createCompiler({ contract, inputKey: "input" }).compile(source);
-if (compiled.isErr()) throw new Error(compiled.error.diagnostics[0].message);
-const flow = compiled.value;
+// 编译（parse → check → lower → toDeclared，见第三节）
+const parsed = parseFlow(source);
+const checked = checkFlow(parsed.file!, contract, "input");
+const lowered = lowerFlow(parsed.file!, { name: "hello", checked });
+const flow = toDeclared(lowered.flow!, {
+  contract,
+  templateRefs: (tpl) => ({
+    fields: templateFieldRefs(tpl),
+    locals: templateLocalNames(tpl),
+  }),
+  compileExpr: (ast) => (read) => evalValue(ast as never, {}, read),
+})._unsafeUnwrap();
 
 // 发布前校验（含 z3）
-const verified = await verifyForPublish(flow, contract);
-if (verified.isErr()) throw new Error(verified.error);
+const verified = await verifyStoredFlowForPublish(lowered.flow!, {
+  contract,
+  templateRefs: (tpl) => ({
+    fields: templateFieldRefs(tpl),
+    locals: templateLocalNames(tpl),
+  }),
+  compileExpr: (ast) => (read) => evalValue(ast as never, {}, read),
+});
+if (verified.isErr()) throw new Error(verified.error.reason);
 
 // 运行
 const out = await runDeclaredFlow(flow, { input: { name: "world" } }, {

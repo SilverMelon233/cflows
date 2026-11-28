@@ -48,6 +48,27 @@ export interface VerifyOptions extends MaterializeContext {
    * 但错误信息会说明是超时。复杂 flow 可以调大。
    */
   readonly timeoutMs?: number;
+
+  /**
+   * 模板里可用的**函数名**（helper 注册表 + 语言内建函数）。
+   *
+   * ## 为什么要检查
+   *
+   * 模板写错 helper 名（`${len2(x)}`）能通过类型检查、也能通过 z3 证明 ——
+   * 直到线上第一次渲染那个节点才报。这属于「定义错误」，必须在发布前拦。
+   *
+   * ## 为什么是注入
+   *
+   * engine 不能依赖 dsl（dsl → engine，反向成环），而「模板里调了哪些
+   * helper」需要 dsl 的模板解析器。所以由调用方提供：
+   *
+   *   availableHelpers  已注册的 helper 名（含语言内建）
+   *   templateHelpers   模板正文 → 调用的 helper 名列表
+   *
+   * 不传 = 跳过这项检查（向后兼容，但建议传）。
+   */
+  readonly availableHelpers?: readonly string[];
+  readonly templateHelpers?: (template: string) => readonly string[];
 }
 
 /**
@@ -63,6 +84,17 @@ export async function verifyStoredFlowForPublish(
   options: VerifyOptions = {},
 ): Promise<Result<{ ms: number }, VerifyError>> {
   const t0 = Date.now();
+
+  /*
+   * ⓪ 模板 helper 引用检查。
+   *
+   * 放在最前面：这类错误最直接（写错名字），没必要等类型推导和 z3。
+   * 两个注入点都给了才检查 —— 否则无法判断「未注册」。
+   */
+  const helperProblem = checkTemplateHelperRefs(flow, options);
+  if (helperProblem) {
+    return err({ flow: flow.name, stage: "definition", reason: helperProblem });
+  }
 
   /* ① 物化 —— 类型推导在这里完成 */
   const built = buildNodes(flow, options);
@@ -218,4 +250,41 @@ async function proveFlow(
   }
 
   return failures;
+}
+
+/**
+ * 找出模板里引用了**未注册**的 helper。
+ *
+ * 返回 null 表示没问题（或调用方没提供检查能力）。
+ *
+ * 只扫 `prompt` 节点的模板正文 —— 目前只有它带模板。
+ * `if` / `for` 是模板**语言关键字**，不会出现在 helper 调用结果里。
+ */
+export function checkTemplateHelperRefs(
+  flow: StoredFlow,
+  options: VerifyOptions,
+): string | null {
+  const available = options.availableHelpers;
+  const extract = options.templateHelpers;
+  if (!available || !extract) return null;
+
+  const known = new Set(available);
+  const problems: string[] = [];
+
+  for (const n of flow.nodes) {
+    if (n.kind !== "prompt") continue;
+    for (const name of extract(n.template)) {
+      if (!known.has(name)) problems.push(`  • ${n.id}：${name}`);
+    }
+  }
+
+  if (problems.length === 0) return null;
+
+  return [
+    `flow ${flow.name} 的模板引用了未注册的 helper（拒绝发布）：`,
+    ...problems,
+    "",
+    `→ 可用的名字：${[...known].sort().join(", ")}`,
+    "→ 自定义 helper 用 defineHelper 注册。",
+  ].join("\n");
 }

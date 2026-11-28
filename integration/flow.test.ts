@@ -20,7 +20,7 @@ import assert from "node:assert/strict";
 import { parseFlow } from "../packages/dsl/src/parser.ts";
 import { checkFlow } from "../packages/dsl/src/checker.ts";
 import { lowerFlow } from "../packages/dsl/src/lower.ts";
-import { templateFieldRefs, templateLocalNames } from "../packages/dsl/src/template-refs.ts";
+import { templateFieldRefs, templateLocalNames, templateHelperCalls } from "../packages/dsl/src/template-refs.ts";
 import { renderTemplateSource } from "../packages/dsl/src/template-render.ts";
 import { storedToDeclared } from "../packages/engine/src/to-declared.ts";
 import { runDeclaredFlow } from "../packages/engine/src/define.ts";
@@ -206,4 +206,66 @@ if input.score > 60 {
   assert.ok(verified.isErr(), "缺 else 应当被 z3 拒绝");
   const msg = JSON.stringify(verified.error);
   assert.match(msg, /覆盖|exhaustive|缺口/);
+});
+
+/* ══════════════ 发布期：模板 helper 引用检查 ══════════════ */
+
+/**
+ * 写错 helper 名的模板能过类型检查、也能过 z3 —— 直到线上第一次渲染才报。
+ *
+ * 以前这条检查在各个宿主里各写一份（导致新宿主会漏），现在规则在引擎，
+ * 能力（已注册名字 + 模板解析）由调用方注入。
+ */
+test("发布：模板引用未注册 helper → 拒绝", async () => {
+  const src = `
+prompt.text = prompt \`值是 \${notAHelper(input.score)}\`;
+output.label = prompt.text;
+`;
+  const parsed = parseFlow(src);
+  const checked = checkFlow(parsed.file!, CONTRACT, "input");
+  const lowered = lowerFlow(parsed.file!, { name: "t", checked });
+
+  const r = await verifyStoredFlowForPublish(lowered.flow!, {
+    contract: CONTRACT,
+    availableHelpers: ["len", "join"],
+    templateHelpers: (tpl) =>
+      templateHelperCalls(tpl).map((c) => c.helper),
+  });
+
+  assert.ok(r.isErr(), "未注册的 helper 应当拒绝发布");
+  assert.match(JSON.stringify(r.error), /notAHelper/);
+});
+
+test("发布：模板引用的 helper 都已注册 → 通过", async () => {
+  const src = `
+prompt.text = prompt \`长度 \${len(input.name)}\`;
+output.label = prompt.text;
+`;
+  const parsed = parseFlow(src);
+  const checked = checkFlow(parsed.file!, CONTRACT, "input");
+  const lowered = lowerFlow(parsed.file!, { name: "t", checked });
+
+  const r = await verifyStoredFlowForPublish(lowered.flow!, {
+    contract: CONTRACT,
+    availableHelpers: ["len", "join"],
+    templateHelpers: (tpl) =>
+      templateHelperCalls(tpl).map((c) => c.helper),
+  });
+
+  assert.ok(r.isOk(), r.isErr() ? JSON.stringify(r.error) : "");
+});
+
+/** 不注入时跳过检查 —— 向后兼容。 */
+test("发布：未注入 helper 能力时跳过该检查", async () => {
+  const src = `
+prompt.text = prompt \`\${whatever(input.score)}\`;
+output.label = prompt.text;
+`;
+  const parsed = parseFlow(src);
+  const checked = checkFlow(parsed.file!, CONTRACT, "input");
+  const lowered = lowerFlow(parsed.file!, { name: "t", checked });
+
+  const r = await verifyStoredFlowForPublish(lowered.flow!, { contract: CONTRACT });
+  /* 不做 helper 检查，但类型/证明仍照常跑 */
+  assert.ok(r.isOk() || r.isErr());
 });

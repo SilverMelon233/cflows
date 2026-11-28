@@ -9,28 +9,45 @@ A DSL-based flow engine — type system, compiler, runtime, template language an
 You describe a workflow as a graph of nodes with conditions and templates:
 
 ```text
-input request.user;
-if request.user.score > 60 {
-    result.text = prompt 'Good job, ${request.user.name}!';
+if input.user.score > 60 {
+    output.text = prompt `Good job, ${input.user.name}!`;
 } else {
-    result.text = prompt 'Keep going, ${request.user.name}.';
+    output.text = prompt `Keep going, ${input.user.name}.`;
 }
 ```
 
 cflows then:
 
-1. **checks** it compiles (`@cflows/dsl` — parser, type checker)
-2. **proves** it is complete (`@cflows/engine` — z3: branches mutually exclusive & exhaustive)
-3. **runs** it (`@cflows/engine` — DAG scheduler, parallel dispatch, write-once fields)
-4. **traces** it (`@cflows/traces` — a stable JSON format)
+1. **checks** it compiles (`cflows-dsl` — parser, type checker)
+2. **proves** it is complete (`cflows-engine` — z3: branches mutually exclusive & exhaustive)
+3. **runs** it (`cflows-engine` — DAG scheduler, parallel dispatch, write-once fields)
+4. **traces** it (`cflows-traces` — a stable JSON format)
+
+### Three kinds of callables
+
+| | where | has z3 encoding | example |
+|---|---|---|---|
+| **operator** | only in `if` conditions | ✅ | `x > 0`, `xs elementOf ys`, `xs isEmpty` |
+| **builtin function** | value positions | ❌ | `len(x)`, `subsetOf(xs, ys)` |
+| **host helper** | only in templates `${...}` | ❌ | `fmtDate(t)` |
+
+An operator is simply *a function with a z3 encoding*. Those without one
+(`len`, `subsetOf`) live in value positions — assign to a field, then branch
+on the field, and the proof works again:
+
+```text
+ok = subsetOf(tags, ["a","b"]);   # builtin function
+if ok { ... }                      # bool field — fully encodable
+```
 
 ## Packages
 
 | Package | Purpose | Deps |
 |---|---|---|
-| `@silvermelon233/cflows-schema` | `FieldType`, conditions, unification-based type inference | `zod` |
-| `@silvermelon233/cflows-engine` | compile / dispatch / materialize / coverage proof | `zod`, `neverthrow`, *optional* `z3-solver` |
-| `@silvermelon233/cflows-dsl` | the `.flow` language: lexer, parser, checker, lower, templates | `chevrotain`, schema, engine |
+| `@silvermelon233/cflows-schema` | `FieldType`, operators, builtin functions, unification-based type inference | `zod` |
+| `@silvermelon233/cflows-engine` | compile / dispatch / materialize / coverage proof | `zod`, `neverthrow`, `z3-solver` |
+| `@silvermelon233/cflows-dsl` | the `.flow` language: lexer, parser, checker, lower, templates | `chevrotain`, schema, engine, helpers |
+| `@silvermelon233/cflows-helpers` | template helper registry (**mechanism only**, no helpers) | `zod` |
 | `@silvermelon233/cflows-traces` | trace format (pure types) | — |
 
 Dependency direction is strictly one-way:
@@ -40,10 +57,16 @@ traces          (no deps)
 
 schema    → zod
 
-engine    → schema
+helpers   → zod
 
-dsl       → schema, engine
+engine    → schema, neverthrow, zod, z3-solver
+
+dsl       → schema, engine, helpers, chevrotain
 ```
+
+`dsl → engine` (not the reverse): `lower()` produces engine's `StoredNode`.
+engine never needs to know `.flow` syntax — anything requiring parsing is
+**injected** by the caller (`templateRefs`, `compileExpr`, …).
 
 ## What cflows is NOT
 
@@ -67,7 +90,8 @@ GitHub Packages requires authentication even for public packages:
 
 ```bash
 npm install @silvermelon233/cflows-schema @silvermelon233/cflows-engine \
-            @silvermelon233/cflows-dsl @silvermelon233/cflows-traces
+            @silvermelon233/cflows-dsl @silvermelon233/cflows-helpers \
+            @silvermelon233/cflows-traces
 ```
 
 ## Design

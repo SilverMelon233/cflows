@@ -1,6 +1,6 @@
 {
   "name": "@silvermelon233/cflows-helpers",
-  "version": "0.0.8",
+  "version": "0.0.9",
   "description": "Template helper registry for cflows: define once, use everywhere",
   "license": "MIT",
   "type": "module",
