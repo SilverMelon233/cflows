@@ -1,0 +1,430 @@
+/**
+ * **模板检查** —— 一个独立的检查单元。
+ *
+ * ## 为什么独立
+ *
+ * 模板和 flow 共用同一套**表达式语言**（同一个 `parseExprCode`、同一个
+ * `evalValue`），但**块结构不同**（`${if}${endif}` vs `if {}`），**空白
+ * 规则也不同**。所以它们是两个产品：
+ *
+ *   flow 编译      parse → check → lower → StoredFlow
+ *   模板检查       解析模板块结构 → 检查每个插值/条件/迭代 → TemplateIssue[]
+ *
+ * 两者**互不影响**，各自可单独跑：
+ *
+ *   - 编辑器改一个 prompt 正文，只需要检查这一段模板（不需要重建整图）
+ *   - CI 跑 flow 编译，可选地挂上模板检查
+ *
+ * 总检察 = flow 编译 + 模板检查，由调用方组合，而不是一方内嵌另一方
+ * （也不是塞进 engine —— engine 是纯执行引擎，不该懂模板语法）。
+ *
+ * ## 它检查什么
+ *
+ *   ① 块结构配平（`${if}` / `${endif}`、`${for}` / `${endfor}`）
+ *   ② 插值表达式：类型能否推出、是否是可渲染的标量
+ *   ③ `${if}` 条件：必须是 bool，且语义规则与 flow 的 `if` 一致
+ *   ④ `${for}` 容器：必须是数组
+ *   ⑤ **helper 引用**：名字已注册、实参类型匹配、返回类型可推导
+ *   ⑥ 宏（`.flow` 顶层 `helper`）展开后的内部检查
+ *
+ * ## 输入
+ *
+ * 只需要三样东西（都由调用方给，本模块不认识 flow 的 `TypeEnv`）：
+ *
+ *   types        字段路径 → 类型（含 `for` 引入的局部变量）
+ *   aliases      `.format(name = expr)` 声明的别名
+ *   macros       宏表
+ */
+
+import { z } from "zod";
+import type { FieldType } from "@silvermelon233/cflows-schema";
+import {
+  fromJsonSchema,
+  BUILTIN_FN_NAMES,
+  fieldKindName,
+  getBuiltinFn,
+  ignoreNullishField,
+  sameShape,
+  typeAtPath,
+} from "@silvermelon233/cflows-schema";
+import type { Pos } from "./ast.js";
+import { parseTemplate } from "./template-ast.js";
+import { checkTemplate, type TemplateIssue } from "./template-render.js";
+import { parseExprCode } from "./parser.js";
+import { checkCond, type CondIssue } from "@silvermelon233/cflows-schema";
+import { condAstToStaticCond } from "./eval.js";
+import { helperTypeOf, helperTypesAll } from "@silvermelon233/cflows-helpers";
+import { templateHelperCalls } from "./template-refs.js";
+import { typeOfAst, nameToFieldType } from "./expr-type.js";
+import { isBoolExpr } from "./ast.js";
+
+
+/** 一条模板问题（带源码位置）。 */
+export interface TemplateCheckIssue {
+  readonly line: number;
+  readonly column: number;
+  readonly message: string;
+  readonly hint?: string;
+}
+
+/** 检查模板所需的一切外部信息。 */
+export interface TemplateCheckContext {
+  /** 字段路径 → 类型。支持 `a.b` 下钻；查不到返回 null。 */
+  readonly fieldType: (path: string) => FieldType | null;
+  /** `.format(name = expr)` 声明的别名（名字 → 类型）。 */
+  readonly aliases?: ReadonlyMap<string, FieldType>;
+  /** 宏表（`.flow` 顶层 `helper` 定义）。 */
+  readonly macros?: ReadonlyMap<string, unknown>;
+}
+
+/**
+ * 检查一段模板正文。
+ *
+ * 返回空数组 = 没问题。**不抛异常** —— 所有问题都在返回值里。
+ *
+ * 这是唯一入口：flow 编译会调它，编辑器也可以单独调它。
+ */
+export function checkTemplateBody(
+  body: string,
+  ctx: TemplateCheckContext,
+  startPos: Pos = { line: 1, column: 1 },
+): TemplateCheckIssue[] {
+  const out: TemplateCheckIssue[] = [];
+
+  /* ── ① 解析（块结构配平也在这里） ── */
+  const tpl = parseTemplate(body, startPos);
+  if (!tpl.ast) {
+    return [
+      {
+        line: startPos.line,
+        column: startPos.column,
+        message: "模板解析失败",
+        hint:
+          (tpl.errors ?? [])
+            .slice(0, 3)
+            .map((e) => `第 ${e.line} 行：${e.message}`)
+            .join("\n") || undefined,
+      },
+    ];
+  }
+
+  const aliases = ctx.aliases ?? new Map();
+
+  /* ── ② 结构 / 插值 / 条件 / 迭代 ── */
+  const structural = checkTemplate(
+    tpl.ast.nodes,
+    {
+      typeOf: (code, env) => {
+        const t = templateExprType(code, env, ctx, aliases);
+        return t ? { name: fieldKindName(t), scalar: isScalarField(t), raw: t } : null;
+      },
+      evalExpr: () => undefined, /* 编译期不求值 */
+      checkCond: (code) => templateCondIssues(code, ctx, aliases),
+      ...(ctx.macros ? { macros: ctx.macros as never } : {}),
+    },
+    startPos,
+  );
+  out.push(...structural);
+
+  /* ── ③ helper 引用（名字 / 参数 / 返回类型） ── */
+  out.push(...helperRefIssues(body, ctx, startPos));
+
+  return out;
+}
+
+/* ══════════════ helper 引用 ══════════════ */
+
+/**
+ * 检查模板里的每一个 helper 调用。
+ *
+ * ## 三类问题
+ *
+ *   ① **名字未注册** —— 拼错了（`len2`）。这是最容易漏到线上的：
+ *      编译通过、z3 通过、模板类型检查也通过（推不出类型只是不报），
+ *      直到第一次渲染那个节点才崩。
+ *   ② **实参过多** —— helper 只声明 N 个位置参数且无变长参数。
+ *   ③ **实参类型不符** —— 形参要 array，传了 object（会被静默渲染成空串）。
+ *
+ * ## 为什么"推不出类型"不算错
+ *
+ * `typeOf` 对复杂表达式会返回 null（保守）。那种情况跳过 ——
+ * 宁可漏报，也不要因为「类型推导能力不足」而误报用户写对了的东西。
+ */
+function helperRefIssues(
+  body: string,
+  ctx: TemplateCheckContext,
+  startPos: Pos,
+): TemplateCheckIssue[] {
+  const out: TemplateCheckIssue[] = [];
+
+  for (const call of templateHelperCalls(body)) {
+    /*
+     * **语言内建函数**（`len` / `subsetOf`）不在 helper 注册表里 ——
+     * 它们是语言的一部分，任何模板都能用，不需要注册。
+     * 参数类型由 `builtin.checkArgs` 负责（编译期已在内建表里声明）。
+     */
+    const builtin = getBuiltinFn(call.helper);
+    if (builtin) {
+      /* 参数个数 + 类型都按内建声明校验 */
+      const argTypes: FieldType[] = [];
+      let unknownArg = false;
+      for (const arg of call.args) {
+        const t = arg.field ? ctx.fieldType(arg.field) : null;
+        if (!t) { unknownArg = true; break; }
+        argTypes.push(t);
+      }
+      if (!unknownArg) {
+        const bad = builtin.checkArgs(argTypes);
+        if (bad) {
+          out.push({
+            line: startPos.line + (call.pos?.line ?? 1) - 1,
+            column: call.pos?.column ?? startPos.column,
+            message: bad,
+          });
+        }
+      }
+      continue;
+    }
+
+    const types = helperTypeOf(call.helper) ?? helperTypesAll().get(call.helper);
+
+    if (!types) {
+      /*
+       * `if` / `for` 不会出现在这里 —— 它们是模板块标签，
+       * 由 `parseTemplate` 解析成独立节点。能到这里的只有 `${name(...)}`。
+       */
+      out.push({
+        line: startPos.line + (call.pos?.line ?? 1) - 1,
+        column: call.pos?.column ?? startPos.column,
+        message: `未知函数或 helper：${call.helper}`,
+        hint: `可用的名字见 helperNames()；自定义用 defineHelper 注册。`,
+      });
+      continue;
+    }
+
+    /* 实参个数 */
+    for (const arg of call.args) {
+      const want = types.args[arg.index] ?? types.rest;
+      if (!want) {
+        out.push({
+          line: startPos.line + (call.pos?.line ?? 1) - 1,
+          column: call.pos?.column ?? startPos.column,
+          message: `${call.helper} 只声明了 ${types.args.length} 个参数，模板传了 ${call.args.length} 个`,
+          hint: types.rest ? undefined : "把它声明成变长（rest）或多传的参数没用。",
+        });
+        break;
+      }
+    }
+
+    /*
+     * 实参类型 —— 只校验「实参是字段路径」这一层。
+     *
+     * 子表达式（`${join(len(x))}`）的类型要递归推导，那部分由
+     * `typeOf` 负责；这里只抓最常见的一种错：
+     * 直接把一个类型不符的字段当实参传进去。
+     */
+    for (const arg of call.args) {
+      if (arg.field === null) continue;
+      const want = types.args[arg.index] ?? types.rest;
+      if (!want) continue;
+
+      const wantType = fromZod(want as never);
+      if (!wantType) continue;
+
+      const got = ctx.fieldType(arg.field);
+      if (!got) continue;
+
+      /*
+       * **结构兼容**，不是形状相等。
+       *
+       * helper 收到的是运行期真实数据，而 zod object 默认 **strip**：
+       * 多出来的键会被丢弃、不报错。所以「传进来的对象字段更多」是安全的。
+       *
+       * 早先用 `sameShape`（要求字段集合完全一致）会把这种正常情况判成
+       * 类型不符 —— 两块独立定义的 schema 很难逐字相同。
+       */
+      if (!accepts(got, wantType)) {
+        out.push({
+          line: startPos.line + (call.pos?.line ?? 1) - 1,
+          column: call.pos?.column ?? startPos.column,
+          message: `${call.helper} 的第 ${arg.index + 1} 个参数类型不符`,
+          hint: `要 ${fieldKindName(wantType)}，实际是 ${fieldKindName(got)}（${arg.field}）。`,
+        });
+      }
+    }
+  }
+
+  return out;
+}
+
+/* ══════════════ 表达式类型 / 条件语义 ══════════════ */
+
+/** 模板插值里一段代码的类型。推不出返回 null。 */
+function templateExprType(
+  code: string,
+  env: Readonly<Record<string, { readonly name: string; readonly raw?: unknown }>>,
+  ctx: TemplateCheckContext,
+  aliases: ReadonlyMap<string, FieldType>,
+): FieldType | null {
+  const parsed = parseExprCode(code);
+  if (!parsed.expr) return null;
+
+  const typeOfField = (path: string): FieldType | null => {
+    const seg = path.split(".")[0]!;
+
+    /* 局部变量（`for` 绑定） */
+    const local = env[seg];
+    if (local) {
+      const base = nameToFieldType(local.name);
+      return base ? typeAtPath(base, path.split(".").slice(1).join(".")) : null;
+    }
+
+    /* `.format` 别名 */
+    const alias = aliases.get(seg);
+    if (alias) return typeAtPath(alias, path.split(".").slice(1).join("."));
+
+    /* 全局字段 */
+    return ctx.fieldType(path);
+  };
+
+  const helperRet = (name: string): FieldType | null => {
+    const ht = helperTypeOf(name) ?? helperTypesAll().get(name);
+    if (!ht) return null;
+    return fromZod(ht.returns as never);
+  };
+
+  return typeOfAst(parsed.expr, typeOfField, helperRet, env, aliases);
+}
+
+/**
+ * 模板 `${if cond}` 的语义检查。
+ *
+ * 把条件翻译成 `Cond` 后交给 `cond-check` —— 与 flow 的 `if` **同一套规则**：
+ *
+ *   可空字段参与有序比较必须写 `a!`
+ *   算子只适用于特定字段类型
+ *   非可空字段写 `== null` 恒假
+ *   字面量必须在 enum 取值域内
+ *
+ * 翻译不成 `Cond` 的（`len(xs) > 0`）直接跳过 —— 模板是立即求值，
+ * 那类条件没有「字段 + 算子」形态，合法性由 `typeOf` 覆盖。
+ */
+function templateCondIssues(
+  code: string,
+  ctx: TemplateCheckContext,
+  aliases: ReadonlyMap<string, FieldType>,
+): { message: string; hint?: string }[] {
+  const parsed = parseExprCode(code);
+  if (!parsed.expr || !isBoolExpr(parsed.expr)) return [];
+
+  const cond = condAstToStaticCond(parsed.expr);
+  if (!cond) return [];
+
+  const resolve = (path: string): FieldType | null => {
+    const seg = path.split(".")[0]!;
+    const alias = aliases.get(seg);
+    if (alias) return typeAtPath(alias, path.split(".").slice(1).join("."));
+    return ctx.fieldType(path);
+  };
+
+  /* `z3Encodable: false` —— 模板是立即求值，不经过 z3 编码 */
+  return checkCond(cond, resolve, { z3Encodable: false }).map(describeCondIssue);
+}
+
+function describeCondIssue(i: CondIssue): { message: string; hint?: string } {
+  switch (i.kind) {
+    case "operator-wrong-type":
+      return {
+        message: `算子 ${i.op} 不适用于 ${i.actual} 类型的字段`,
+        hint: `它只接受：${i.allowed.join(", ")}。`,
+      };
+    case "null-unguarded":
+      return {
+        message: `可空字段参与比较但未排除 null：${i.field}`,
+        hint: `写 ${i.field}! 表示「非空时才满足」。`,
+      };
+    case "useless-null-compare":
+      return {
+        message: `${i.field} 不可空，与 null 比较恒为 ${i.op === "eq" ? "假" : "真"}`,
+      };
+    case "literal-out-of-domain":
+      return {
+        message: `字面量 ${i.literal} 不在 ${i.field} 的取值范围内`,
+        hint: `可选：${i.allowed.join(" | ")}。`,
+      };
+  }
+}
+
+/* ══════════════ 小工具 ══════════════ */
+
+function isScalarField(t: FieldType): boolean {
+  return (
+    t.kind === "str" || t.kind === "int" || t.kind === "float" || t.kind === "bool" || t.kind === "enum"
+  );
+}
+
+/**
+ * `got` 能否**充当** `want`（结构兼容，宽进）。
+ *
+ * 与 `sameShape` 的区别：对象允许「多字段」（zod 会 strip 掉多余的），
+ * 也允许可空宽松（null 交给 helper 自己兜）。数组递归比较元素。
+ *
+ * 为什么不用 `sameShape`：helper 的入参 schema 和上游产出的 schema
+ * 通常来自**两块独立的定义**，形状很少逐字相同。严格相等会把正常的
+ * 调用判成错误（实测踩过：`upcomingBlocks(courses)`）。
+ */
+function accepts(got: FieldType, want: FieldType): boolean {
+  /* 可空永远接受（helper 内部要自己处理 null） */
+  if (got.nullish === true) return true;
+
+  if (want.kind !== got.kind) {
+    /*
+     * 数值互通：int 可以当 float 用。
+     * 其余 kind 不同一律不接受（str vs int、array vs object 必须报）。
+     */
+    const numeric = (k: string) => k === "int" || k === "float";
+    return numeric(want.kind) && numeric(got.kind);
+  }
+
+  /*
+   * ## 只校验「大形状」，不校验对象内部字段
+   *
+   * helper 的入参声明通常是「它用到的那部分数据的完整 schema」，而实际
+   * 传进来的是上游节点的产出 —— 两块独立定义，字段集几乎不可能一致。
+   *
+   * 实测踩过：`upcomingBlocks(courses)` 的声明写了整个 `ZCourseData`
+   * （13 个字段），而 `course.bundle` 只产出 3 个字段；helper 实现里
+   * 只读 `coursePlans`，所以调用**完全正常**。
+   *
+   * 严格比对字段集会把这个正常调用判成错误，而且改起来很别扭 ——
+   * 要么让上游多产出用不到的字段，要么把 helper 声明改成 `unknown`
+   * （那又丢掉了类型检查）。
+   *
+   * 折中：**校验 kind 这一层**。
+   *
+   *   `join(x)` 里 x 必须是数组      ← 抓得住（array vs object/str）
+   *   `fmtDate(x)` 里 x 必须是字符串  ← 抓得住
+   *   数组元素是对象 vs 字符串        ← 抓得住
+   *   对象内部少了某个键              ← 不抓（helper 自己兜）
+   *
+   * 丢失的只是「对象内部字段级」的精度，换来的是不误报。
+   */
+  if (want.kind === "array" && got.kind === "array") {
+    return accepts(got.items, want.items);
+  }
+  return true;
+}
+
+/**
+ * zod schema → FieldType（helper 声明的 args / returns）。
+ *
+ * helper 的签名是 zod，而类型检查用 FieldType —— 这里做一次转换。
+ * 转换失败返回 null（该 helper 用 z.any() 之类，跳过类型校验）。
+ */
+function fromZod(schema: unknown): FieldType | null {
+  try {
+    return fromJsonSchema(z.toJSONSchema(schema as never, { io: "output" }));
+  } catch {
+    return null;
+  }
+}

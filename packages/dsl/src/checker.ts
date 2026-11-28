@@ -37,7 +37,9 @@
 import type { FieldType } from "@silvermelon233/cflows-schema";
 import { helperTypeOf, helperTypesAll } from "@silvermelon233/cflows-helpers";
 import { parseTemplate } from "./template-ast.js";
-import { checkTemplate } from "./template-render.js";
+import { checkTemplateBody } from "./template-check.js";
+import { ownerOf, ownerLabel } from "@silvermelon233/cflows-schema";
+import { typeOfAst, nameToFieldType } from "./expr-type.js";
 import { parseExprCode } from "./parser.js";
 import { z as zod } from "zod";
 import { typeAtPath, resolveInTable, sameShape, fieldKindName, ignoreNullishField } from "@silvermelon233/cflows-schema";
@@ -120,6 +122,17 @@ class Checker {
   private readonly macros = new Map<string, { name: string; params: readonly string[]; body: string }>();
   private readonly producedBy = new Map<string, Pos>();
   private readonly errors: CheckError[] = [];
+  /**
+   * 待检查的模板（第二遍统一处理）。
+   *
+   * 模板检查需要完整的字段类型表，所以不能在遍历时立即查 —— 那时
+   * 类型表还在填。见 `verifyTemplate` 与 `check()` 的注释。
+   */
+  private readonly pendingTemplates: {
+    body: string;
+    pos: Pos;
+    aliases: ReadonlyMap<string, FieldType>;
+  }[] = [];
 
   /** 场景的「整个请求体」挂到哪个 world 字段（如 `input.history`）。 */
   private readonly inputKey: string;
@@ -144,6 +157,27 @@ class Checker {
    * 形状不一致就是**类型冲突** —— 那是必须拒的，否则下游无法确定类型。
    */
   private declare(field: string, t: FieldType, at: Pos): void {
+    /*
+     * **全局名空间检查** —— 字段名不能与内建函数 / helper / 模板关键字重名。
+     *
+     * 为什么要有：`len = 1` 这类声明会让 `len(x)` 的语义含糊（是字段还是
+     * 内建函数？），而模板里 `${len}` 与 `${len(x)}` 只差一对括号，
+     * 一旦同名，排查成本极高。
+     *
+     * 只查**根段**：`planning.type` 的根是 `planning`，那才是名字；
+     * 子路径（`.type`）是结构，不需要独占名空间。
+     */
+    const root = field.split(".")[0]!;
+    const owner = ownerOf(root);
+    if (owner !== undefined && owner !== "variable") {
+      this.err(
+        at,
+        `名字 "${root}" 已被「${ownerLabel(owner)}」占用，不能用作字段/变量`,
+        `换一个名字。内建函数、模板关键字、注册的 function/helper 都占有名字。`,
+      );
+      return;
+    }
+
     /*
      * 交给 TypeEnv 做合一与冲突检测 —— 这里只负责把冲突翻译成人话。
      *
@@ -239,6 +273,21 @@ class Checker {
      * 此时类型表已稳定，读取检查不会因顺序而误报。
      */
     for (const s of file.stmts) this.verifyStmt(s);
+
+    /*
+     * 第 3 步：**模板检查**。
+     *
+     * 到这里字段类型表已经完全稳定 —— 这正是模板检查需要的输入：
+     * 它要回答「`input.a.b` 是什么类型」「`${len(x)}` 里 x 是不是数组」。
+     *
+     * 模板检查是**独立单元**（`checkTemplateBody`），不依赖 Checker 类，
+     * 只依赖「字段路径 → 类型」这张表。所以它也能脱离 flow 单独跑
+     * （编辑器改一个 prompt 正文时，不需要重建整图）。
+     *
+     * 走到这一步还没报错，说明 flow 本身类型正确；模板检查通过后，
+     * 整个 flow 的检查就完成了。
+     */
+    this.checkAllTemplates();
 
     return { types: this.env.all(), producedBy: this.producedBy, errors: this.errors };
   }
@@ -790,118 +839,63 @@ class Checker {
    * 后者对 `#each` 内的裸名字一律放行（因为不做作用域追踪），
    * 于是 `{{fileNmae}}` 这类拼写错误查不出来。
    */
+  /**
+   * 登记一个模板，**留到第二遍统一检查**。
+   *
+   * ## 为什么不在遍历时直接查
+   *
+   * 模板检查需要**完整的字段类型表** —— 它要回答「`input.a.b` 是什么类型」
+   * 「`${len(x)}` 里 x 是不是数组」。而遍历过程中类型表还在填，同一份模板
+   * 早查晚查结论可能不同。
+   *
+   * 所以这里只登记（含 `.format` 别名），等第 2 步类型表稳定后，
+   * `check()` 统一跑一遍 `checkTemplateBody`。
+   */
   private verifyTemplate(v: Extract<Expr, { kind: "template" }>): void {
-    /* 声明的别名 */
+    /* 别名先登记：它们本身是表达式，要正常校验 */
     const aliases = new Map<string, FieldType>();
     for (const f of v.format) {
       this.verifyExpr(f.value);
       const t = this.exprType(f.value);
       if (t) aliases.set(f.name, t);
     }
+    this.pendingTemplates.push({ body: v.body, pos: v.pos, aliases });
+  }
 
-    /*
-     * 用新的模板检查器（`${...}` 语法）。
-     *
-     * `checkTemplateTypes` 是给 Handlebars 语法用的旧检查器；
-     * 现在模板正文是 `.flow` 的 `${...}`，用 `checkTemplate`。
-     */
-    const tpl = parseTemplate(v.body);
-    if (tpl.ast) {
-      const tplIssues = checkTemplate(
-        tpl.ast.nodes,
+  /**
+   * 第二遍：统一检查所有模板。
+   *
+   * ## 输入是「编译后的字段类型表」
+   *
+   * 每个模板只拿它需要的那部分能力：
+   *
+   *   字段路径 → 类型      直接用 `this.env`（已收敛）
+   *   helper 返回值        查 helper 注册表
+   *   宏表                 本次 flow 的 `helper` 定义
+   *
+   * ## 与 flow 编译的关系
+   *
+   * **互不影响**：模板检查不改类型表、不产生节点；它只读。
+   * 所以「模板有错」不会污染 flow 的编译结果 —— 反之亦然。
+   * 但**只要有一边报错，整体就不通过**，由 `check()` 汇总。
+   */
+  private checkAllTemplates(): void {
+    for (const t of this.pendingTemplates) {
+      const issues = checkTemplateBody(
+        t.body,
         {
-          typeOf: (code, env) => {
-            const t = this.evalTemplateExprType(code, env, aliases);
-            if (t) return { name: fieldKindName(t), scalar: isScalar(t), raw: t };
-            /*
-             * 推不出类型 —— 可能是「字段不存在」或「表达式太复杂」。
-             *
-             * 如果这段代码解析成功、只是字段查不到，报「未知字段」更准确；
-             * 这里用一个哨兵让 checkTemplate 知道「是解析不出，不是类型错」。
-             */
-            return null;
-          },
-          evalExpr: () => undefined, /* 编译期不求值 */
-          /*
-           * 条件语义检查 —— 与 `.flow` 的 `if` 语句共用 `engine/cond-check.ts`。
-           *
-           * 关键：模板里的 `${if a > 0 {}}`（a 可空）会**和 if 语句报同一个错**，
-           * 而不是静默通过、运行期恒假。
-           */
-          checkCond: (code) => this.checkTemplateCond(code, aliases),
-          /* 宏表：检查时会把宏展开，用调用点的实参类型检查宏体 */
-          macros: this.macros,
+          fieldType: (path) => resolveInTable(this.env.all(), path),
+          aliases: t.aliases,
+          macros: this.macros as never,
         },
-        v.pos,
+        t.pos,
       );
-      for (const i of tplIssues) this.err({ line: i.line, column: i.column }, i.message, i.hint);
-      return;
+      for (const i of issues) {
+        this.err({ line: i.line, column: i.column }, i.message, i.hint);
+      }
     }
-
-    /*
-     * 模板解析失败 —— 直接报错，**不回退**到任何旧检查器。
-     *
-     * 以前这里回退到 Handlebars 版的 `checkTemplateTypes`，但那套 parser
-     * 读不懂 `${...}` 语法，只会产出一堆无关的报错。模板语法现在就一种，
-     * 解析失败本身就是真错误（括号没配平 / 块标签写错），如实报出来即可。
-     */
-    this.err(
-      v.pos,
-      "模板解析失败",
-      (tpl.errors ?? []).slice(0, 3).map((e) => `第 ${e.line} 行：${e.message}`).join("\n") ||
-        undefined,
-    );
   }
 
-  /**
-   * 求模板插值里一段代码的类型。
-   *
-   * 复用 `.flow` 的表达式 parser（`parseExprCode`）—— 所以
-   * `${joinLines(x)}` / `${a > b}` 与 `.flow` 语句里的表达式
-   * **完全同一套规则**。
-   *
-   * `env` 是 `for` 绑定的局部变量（名字 → 类型名）。
-   */
-  /**
-   * 模板里 `${if cond}` 的**语义检查**。
-   *
-   * 把条件翻译成 `Cond` 后交给 `engine/cond-check.ts` —— 与 `.flow` 的
-   * `if` 语句走**完全相同**的规则：
-   *
-   *   - 可空字段参与有序比较必须写 `a!`
-   *   - 算子只适用于特定字段类型（`gt` 只认数值、`elementOf` 只认 array/map）
-   *   - 非可空字段写 `== null` 恒假
-   *   - 字面量必须在 enum 的取值域内
-   *
-   * 翻译不成 `Cond` 的情况（`len(xs) > 0` 这种含函数调用的比较）
-   * 直接跳过 —— 那类条件没有「字段 + 算子」形态，语义由 `typeOf` 覆盖。
-   */
-  private checkTemplateCond(
-    code: string,
-    aliases: ReadonlyMap<string, FieldType>,
-  ): { message: string; hint?: string }[] {
-    const parsed = parseExprCode(code);
-    if (!parsed.expr || !isBoolExpr(parsed.expr)) return [];
-
-    const cond = condAstToStaticCond(parsed.expr);
-    if (!cond) return [];
-
-    const resolve = (path: string): FieldType | null => {
-      const seg = path.split(".")[0]!;
-      const alias = aliases.get(seg);
-      if (alias) return typeAtPath(alias, path.split(".").slice(1).join("."));
-      return resolveInTable(this.types, path);
-    };
-
-    /*
-     * `z3Encodable: false` —— 模板是立即求值，不经过 z3 编码。
-     *
-     * 所以 `eq`/`ne` 不受「只比较标量」这条限制：`${if course != null}`
-     * 判一个对象是否为空是完全合法的。但**语义**约束照旧检查：
-     * 有序比较只认数值、`elementOf` 只认容器、可空字段必须 `a!`。
-     */
-    return checkCond(cond, resolve, { z3Encodable: false }).map((i) => describeCondIssue(i));
-  }
 
   private evalTemplateExprType(
     code: string,
@@ -936,256 +930,9 @@ class Checker {
       }
     };
 
-    return this.typeOfAst(parsed.expr, typeOfField, helperRet, env, aliases);
+    return typeOfAst(parsed.expr, typeOfField, helperRet, env, aliases);
   }
 
-  /** 递归推导 `.flow` 表达式 AST 的类型。 */
-  private typeOfAst(
-    e: Expr | CondExpr,
-    typeOfField: (path: string) => FieldType | null,
-    helperRet: (name: string) => FieldType | null,
-    env: Readonly<Record<string, { readonly name: string; readonly raw?: unknown }>>,
-    aliases: ReadonlyMap<string, FieldType>,
-  ): FieldType | null {
-    /*
-     * `bool` 既是值也是条件，类型都是 bool。
-     *
-     * 必须放在 `isCondExpr` 之前 —— 后者是 `v is CondExpr` 类型守卫，
-     * 而 `CondExpr` 含 `BoolLitExpr`，先判会把它从 else 分支里排除掉。
-     */
-    if (e.kind === "bool") return { kind: "bool" };
-    /* 其余条件表达式（比较 / 逻辑 / 集合）→ bool */
-    if (isBoolExpr(e)) return { kind: "bool" };
-
-    switch (e.kind) {
-      case "string": return { kind: "str" };
-      case "number": return Number.isInteger(e.value) ? { kind: "int" } : { kind: "float" };
-      case "null": return null;
-      case "field": {
-        /*
-         * `for doc in docs` 里 `doc.refId` 的 `doc` 是局部变量。
-         * 它的类型从 `env` 拿（名字 → 类型名），再沿路径下钻。
-         */
-        const seg = e.path.split(".")[0]!;
-        const localType = env[seg];
-        if (localType) {
-          /* 用 raw 精确下钻（名字字符串可能是没法解析的内联结构） */
-          const base = (localType.raw as FieldType | undefined) ?? nameToFieldType(localType.name);
-          if (base) return typeAtPath(base, e.path.split(".").slice(1).join("."));
-        }
-        return typeOfField(e.path);
-      }
-      case "array": {
-        if (e.items.length === 0) return null;
-        const first = this.typeOfAst(e.items[0]!, typeOfField, helperRet, env, aliases);
-        return first ? { kind: "array", items: first } : null;
-      }
-      case "object": return null;
-      case "template": return { kind: "str" };
-      case "attr": {
-        /*
-         * `expr.field` —— 在已求值的结果上取字段。
-         *
-         * 结果类型 `T?`：中间任意一步为 null 就取不到。
-         */
-        const t = this.typeOfAst(e.target, typeOfField, helperRet, env, aliases);
-        if (!t) return null;
-        const inner = typeAtPath(t, e.field);
-        return inner ? { ...inner, nullish: true } : null;
-      }
-
-      case "index": {
-        /*
-         * `arr[i]` —— 结果类型 `T?`。
-         *
-         * 索引**永远可能取不到**（越界 / arr 为 null），所以是可空的。
-         * 只有 array 能索引；map 请用字段访问 `m.key`。
-         */
-        const t = this.typeOfAst(e.target, typeOfField, helperRet, env, aliases);
-        if (!t) {
-          this.err(e.pos, `索引的目标无法解析`, e.target.kind === "field" ? e.target.path : undefined);
-          return null;
-        }
-        if (t.kind !== "array") {
-          this.err(
-            e.pos,
-            `只有数组能用 \`[]\` 索引`,
-            `实际是 ${fieldKindName(t)}`,
-          );
-          return null;
-        }
-        /* 下标必须是数值 */
-        const idx = this.typeOfAst(e.index, typeOfField, helperRet, env, aliases);
-        if (idx && idx.kind !== "int" && idx.kind !== "float") {
-          this.err(e.pos, `数组下标必须是数值`, `实际是 ${fieldKindName(idx)}`);
-        }
-        return { ...t.items, nullish: true };
-      }
-
-      case "slice": {
-        /*
-         * `arr[a:b]` —— 结果类型 `array<T>`（**非可空**）。
-         *
-         * 越界 / 空范围 / arr 为 null 都返回 `[]`，所以永远有值。
-         * 只有 array 支持切片（map 没有顺序）。
-         */
-        const t = this.typeOfAst(e.target, typeOfField, helperRet, env, aliases);
-        if (!t) {
-          this.err(e.pos, `切片的目标无法解析`);
-          return null;
-        }
-        if (t.kind !== "array") {
-          this.err(
-            e.pos,
-            `只有数组能切片`,
-            `实际是 ${fieldKindName(t)}`,
-          );
-          return null;
-        }
-        for (const bound of [e.start, e.end]) {
-          if (!bound) continue;
-          const b = this.typeOfAst(bound, typeOfField, helperRet, env, aliases);
-          if (b && b.kind !== "int" && b.kind !== "float") {
-            this.err(e.pos, `切片下标必须是数值`, `实际是 ${fieldKindName(b)}`);
-          }
-        }
-        return { kind: "array", items: t.items };
-      }
-
-      case "concat": {
-        /*
-         * `<>` 只能拼字符串，`++` 只能拼数组。
-         *
-         * ## 为什么两侧类型必须完全一致（尤其 `++`）
-         *
-         * `array<int> ++ array<str>` 若放行，结果类型该是什么？
-         * 无论选哪个，都会有一侧元素被静默当成另一种类型 —— 那是隐式转换。
-         *
-         * 所以要求**元素类型完全一致**（`sameShape`，含 enum 取值集合）。
-         */
-        const l = this.typeOfAst(e.left, typeOfField, helperRet, env, aliases);
-        const r = this.typeOfAst(e.right, typeOfField, helperRet, env, aliases);
-
-        if (!l || !r) {
-          this.err(e.pos, `拼接的操作数类型无法解析`, `左侧 ${l ? fieldKindName(l) : "未知"}，右侧 ${r ? fieldKindName(r) : "未知"}`);
-          return null;
-        }
-
-        if (e.op === "<>") {
-          /* 字符串拼接 */
-          if (l.kind !== "str" || r.kind !== "str") {
-            this.err(
-              e.pos,
-              `\`<>\` 只能拼接字符串`,
-              `两侧都是 str 才能用 \`<>\`（实际 ${fieldKindName(l)} 与 ${fieldKindName(r)}）。数组请用 \`++\`。`,
-            );
-            return null;
-          }
-          return { kind: "str" };
-        }
-
-        /* 数组拼接：两侧都必须是数组，且元素类型一致 */
-        if (l.kind !== "array" || r.kind !== "array") {
-          this.err(
-            e.pos,
-            `\`++\` 只能拼接数组`,
-            `两侧都是 array 才能用 \`++\`（实际 ${fieldKindName(l)} 与 ${fieldKindName(r)}）。字符串请用 \`<>\`。`,
-          );
-          return null;
-        }
-        /*
-         * 元素类型必须一致 —— 这里正是**类型变量求解**的地方。
-         *
-         *     x = [];          →  x : array<?1>
-         *     y = x ++ [1];    →  要求 ?1 与 int 一致 → ?1 := int
-         *
-         * 所以先尝试合一（会把未定变量绑到具体类型），再判形状。
-         * 直接 `sameShape` 是不够的：`?1` 与 `int` 形状不同，会被误报成冲突。
-         */
-        const items = this.env.unifyTypes(l.items, r.items);
-        if (!items.ok) {
-          this.err(
-            e.pos,
-            "`++` 两侧的数组元素类型必须一致",
-            `左侧是 ${fieldKindName(l.items)}，右侧是 ${fieldKindName(r.items)}` +
-              `（${items.error.reason}）。`,
-          );
-          return null;
-        }
-        return { kind: "array", items: items.type as FieldType };
-      }
-
-      case "arith": {
-        /*
-         * 算术：结果恒为数值。
-         *
-         * 操作数必须都是数值 —— `"a" + 1` 这类在编译期就拒，
-         * 与「`a > b` 只认数值」的规则一致。
-         */
-        const l = this.typeOfAst(e.left, typeOfField, helperRet, env, aliases);
-        const r = this.typeOfAst(e.right, typeOfField, helperRet, env, aliases);
-        const numeric = (t: FieldType | null): boolean =>
-          !!t && (t.kind === "int" || t.kind === "float");
-
-        if (!numeric(l) && e.left.kind !== "number") {
-          this.err(e.pos, `算术运算的左侧必须是数值`, `实际是 ${l ? fieldKindName(l) : "未知"}`);
-        }
-        if (!numeric(r) && e.right.kind !== "number") {
-          this.err(e.pos, `算术运算的右侧必须是数值`, `实际是 ${r ? fieldKindName(r) : "未知"}`);
-        }
-
-        /*
-         * 结果类型：
-         *
-         *   `//` / `%`  → 恒为 int（整除与取模不产生小数）
-         *   `/`         → float（除非两边都是 int 且能整除，但静态分不清）
-         *   `**`        → float（负指数会产生小数）
-         *   其余        → 有 float 参与则 float，否则 int
-         */
-        if (e.op === "//" || e.op === "%") return { kind: "int" };
-        const floatish =
-          l?.kind === "float" || r?.kind === "float" || e.op === "/" || e.op === "**";
-        return { kind: floatish ? "float" : "int" };
-      }
-      case "call": {
-        /*
-         * 函数调用的类型，优先级：
-         *   0. **内建函数**（`len` / `subsetOf`）—— 静态返回类型
-         *   1. 注册函数的输出（单输出取唯一键，投影取指定键）
-         *   2. helper 的 returns
-         */
-        const b = getBuiltinFn(e.fn);
-        if (b) return b.ret;
-
-        if (e.project) {
-          const spec = getFunction(e.fn);
-          const out = spec?.outputs[e.project];
-          if (out) return toField(out as never);
-
-          /*
-           * helper 返回对象时的投影：`currentLine(x).time`。
-           *
-           * 注册函数有 `outputs[e.project]`，helper 没有 —— 它的 returns
-           * 就是一个 object schema，按 `project` 下钻即可。
-           *
-           * 这里**不做通用 attr/get**：那种 helper 的 returns 只能是 any，
-           * 会让整条类型链断掉（项目明令禁止）。所以每种取字段的需求都
-           * 由专用 helper 提供，投影只是「取 helper 返回对象的字段」。
-           */
-          const h = helperRet(e.fn);
-          if (h) return typeAtPath(h, e.project);
-          return null;
-        }
-        const helper = helperRet(e.fn);
-        if (helper) return helper;
-        const spec = getFunction(e.fn);
-        if (!spec) return null;
-        const keys = Object.keys(spec.outputs);
-        if (keys.length !== 1) return null;
-        return toField(spec.outputs[keys[0]!] as never);
-      }
-    }
-  }
 
   private nearestField(field: string): string | undefined {
     /* 按根段找最相近的已登记字段 */
@@ -1318,12 +1065,17 @@ class Checker {
         return null;
       }
     };
-    return this.typeOfAst(
+    return typeOfAst(
       e,
       (path) => resolveInTable(this.types, path),
       helperRet,
       {},
       new Map(),
+      (pos, message, hint) => this.err(pos, message, hint),
+      (a, b) => {
+        const r = this.env.unifyTypes(a, b);
+        return r.ok ? { ok: true, type: r.type as FieldType } : { ok: false, reason: r.error.reason };
+      },
     );
   }
 
@@ -1647,25 +1399,6 @@ export function checkFlow(
   inputKey?: string,
 ): CheckResult {
   return new Checker(contract, inputKey).check(file);
-}
-
-/**
- * 类型名 → FieldType。
- *
- * 模板检查器在局部变量里传的是**可读类型名**（`str` / `array<str>`），
- * 因为 `template-render` 不想依赖引擎的 FieldType。这里把它转回来。
- */
-function nameToFieldType(name: string): FieldType | null {
-  if (name === "str") return { kind: "str" };
-  if (name === "int") return { kind: "int" };
-  if (name === "float") return { kind: "float" };
-  if (name === "bool") return { kind: "bool" };
-  if (name.startsWith("array<") && name.endsWith(">")) {
-    const inner = nameToFieldType(name.slice(6, -1));
-    return inner ? { kind: "array", items: inner } : null;
-  }
-  if (name.startsWith("enum")) return { kind: "enum", values: [] };
-  return null;
 }
 
 /**

@@ -1,0 +1,318 @@
+/**
+ * **表达式类型推导** —— 不依赖 `Checker` 类。
+ *
+ * ## 为什么抽出来
+ *
+ * 同一个推导逻辑要被两处用：
+ *
+ *   flow 的 checker      推导赋值右侧 / 条件操作数的类型
+ *   模板检查             推导 `${...}` 插值里表达式的类型
+ *
+ * 早先它是 `Checker` 的私有方法，于是模板检查只能挂在 checker 上
+ * —— 模板这个「独立单元」就被嵌进了 flow 编译。抽成纯函数后，
+ * 模板检查只依赖「字段类型查表函数 + helper 返回值查表函数」，
+ * 可以脱离 flow 单独跑。
+ *
+ * ## 与 Checker 的关系
+ *
+ * Checker 调用它时传 `report` 收集诊断；模板检查传空实现，
+ * 因为模板里的错误由 `checkTemplate` 统一报。
+ */
+
+import type { FieldType } from "@silvermelon233/cflows-schema";
+import { fieldKindName, sameShape, typeAtPath, getBuiltinFn } from "@silvermelon233/cflows-schema";
+import { toField } from "@silvermelon233/cflows-engine";
+import { getFunction } from "@silvermelon233/cflows-engine";
+import { isBoolExpr, type CondExpr, type Expr, type Pos } from "./ast.js";
+
+/** 报告一条表达式类型问题。 */
+export type ExprTypeReporter = (pos: Pos, message: string, hint?: string) => void;
+
+/** 递归推导 `.flow` 表达式 AST 的类型。 */
+export function typeOfAst(
+  e: Expr | CondExpr,
+  typeOfField: (path: string) => FieldType | null,
+  helperRet: (name: string) => FieldType | null,
+  env: Readonly<Record<string, { readonly name: string; readonly raw?: unknown }>>,
+  aliases: ReadonlyMap<string, FieldType>,
+  /** 报告问题（编译期诊断）。不传 = 静默（模板独立检查时用）。 */
+  report: ExprTypeReporter = () => {},
+  /**
+   * 类型变量合一（`++` 的元素类型对齐用）。
+   *
+   * flow 的 checker 传 `TypeEnv.unifyTypes`（能把 `array<?1>` 解成
+   * `array<int>`）；模板检查没有 TypeEnv，就不传 —— 退化成 `sameShape`，
+   * 对模板里几乎不会出现的「空数组参与拼接」够用。
+   */
+  unify?: (a: FieldType, b: FieldType) => { ok: true; type: FieldType } | { ok: false; reason: string },
+): FieldType | null {
+  /*
+   * `bool` 既是值也是条件，类型都是 bool。
+   *
+   * 必须放在 `isCondExpr` 之前 —— 后者是 `v is CondExpr` 类型守卫，
+   * 而 `CondExpr` 含 `BoolLitExpr`，先判会把它从 else 分支里排除掉。
+   */
+  if (e.kind === "bool") return { kind: "bool" };
+  /* 其余条件表达式（比较 / 逻辑 / 集合）→ bool */
+  if (isBoolExpr(e)) return { kind: "bool" };
+
+  switch (e.kind) {
+    case "string": return { kind: "str" };
+    case "number": return Number.isInteger(e.value) ? { kind: "int" } : { kind: "float" };
+    case "null": return null;
+    case "field": {
+      /*
+       * `for doc in docs` 里 `doc.refId` 的 `doc` 是局部变量。
+       * 它的类型从 `env` 拿（名字 → 类型名），再沿路径下钻。
+       */
+      const seg = e.path.split(".")[0]!;
+      const localType = env[seg];
+      if (localType) {
+        /* 用 raw 精确下钻（名字字符串可能是没法解析的内联结构） */
+        const base = (localType.raw as FieldType | undefined) ?? nameToFieldType(localType.name);
+        if (base) return typeAtPath(base, e.path.split(".").slice(1).join("."));
+      }
+      return typeOfField(e.path);
+    }
+    case "array": {
+      if (e.items.length === 0) return null;
+      const first = typeOfAst(e.items[0]!, typeOfField, helperRet, env, aliases, report, unify);
+      return first ? { kind: "array", items: first } : null;
+    }
+    case "object": return null;
+    case "template": return { kind: "str" };
+    case "attr": {
+      /*
+       * `expr.field` —— 在已求值的结果上取字段。
+       *
+       * 结果类型 `T?`：中间任意一步为 null 就取不到。
+       */
+      const t = typeOfAst(e.target, typeOfField, helperRet, env, aliases, report, unify);
+      if (!t) return null;
+      const inner = typeAtPath(t, e.field);
+      return inner ? { ...inner, nullish: true } : null;
+    }
+
+    case "index": {
+      /*
+       * `arr[i]` —— 结果类型 `T?`。
+       *
+       * 索引**永远可能取不到**（越界 / arr 为 null），所以是可空的。
+       * 只有 array 能索引；map 请用字段访问 `m.key`。
+       */
+      const t = typeOfAst(e.target, typeOfField, helperRet, env, aliases, report, unify);
+      if (!t) {
+        report(e.pos, `索引的目标无法解析`, e.target.kind === "field" ? e.target.path : undefined);
+        return null;
+      }
+      if (t.kind !== "array") {
+        report(
+          e.pos,
+          `只有数组能用 \`[]\` 索引`,
+          `实际是 ${fieldKindName(t)}`,
+        );
+        return null;
+      }
+      /* 下标必须是数值 */
+      const idx = typeOfAst(e.index, typeOfField, helperRet, env, aliases, report, unify);
+      if (idx && idx.kind !== "int" && idx.kind !== "float") {
+        report(e.pos, `数组下标必须是数值`, `实际是 ${fieldKindName(idx)}`);
+      }
+      return { ...t.items, nullish: true };
+    }
+
+    case "slice": {
+      /*
+       * `arr[a:b]` —— 结果类型 `array<T>`（**非可空**）。
+       *
+       * 越界 / 空范围 / arr 为 null 都返回 `[]`，所以永远有值。
+       * 只有 array 支持切片（map 没有顺序）。
+       */
+      const t = typeOfAst(e.target, typeOfField, helperRet, env, aliases, report, unify);
+      if (!t) {
+        report(e.pos, `切片的目标无法解析`);
+        return null;
+      }
+      if (t.kind !== "array") {
+        report(
+          e.pos,
+          `只有数组能切片`,
+          `实际是 ${fieldKindName(t)}`,
+        );
+        return null;
+      }
+      for (const bound of [e.start, e.end]) {
+        if (!bound) continue;
+        const b = typeOfAst(bound, typeOfField, helperRet, env, aliases, report, unify);
+        if (b && b.kind !== "int" && b.kind !== "float") {
+          report(e.pos, `切片下标必须是数值`, `实际是 ${fieldKindName(b)}`);
+        }
+      }
+      return { kind: "array", items: t.items };
+    }
+
+    case "concat": {
+      /*
+       * `<>` 只能拼字符串，`++` 只能拼数组。
+       *
+       * ## 为什么两侧类型必须完全一致（尤其 `++`）
+       *
+       * `array<int> ++ array<str>` 若放行，结果类型该是什么？
+       * 无论选哪个，都会有一侧元素被静默当成另一种类型 —— 那是隐式转换。
+       *
+       * 所以要求**元素类型完全一致**（`sameShape`，含 enum 取值集合）。
+       */
+      const l = typeOfAst(e.left, typeOfField, helperRet, env, aliases, report, unify);
+      const r = typeOfAst(e.right, typeOfField, helperRet, env, aliases, report, unify);
+
+      if (!l || !r) {
+        report(e.pos, `拼接的操作数类型无法解析`, `左侧 ${l ? fieldKindName(l) : "未知"}，右侧 ${r ? fieldKindName(r) : "未知"}`);
+        return null;
+      }
+
+      if (e.op === "<>") {
+        /* 字符串拼接 */
+        if (l.kind !== "str" || r.kind !== "str") {
+          report(
+            e.pos,
+            `\`<>\` 只能拼接字符串`,
+            `两侧都是 str 才能用 \`<>\`（实际 ${fieldKindName(l)} 与 ${fieldKindName(r)}）。数组请用 \`++\`。`,
+          );
+          return null;
+        }
+        return { kind: "str" };
+      }
+
+      /* 数组拼接：两侧都必须是数组，且元素类型一致 */
+      if (l.kind !== "array" || r.kind !== "array") {
+        report(
+          e.pos,
+          `\`++\` 只能拼接数组`,
+          `两侧都是 array 才能用 \`++\`（实际 ${fieldKindName(l)} 与 ${fieldKindName(r)}）。字符串请用 \`<>\`。`,
+        );
+        return null;
+      }
+      /*
+       * 元素类型必须一致 —— 这里正是**类型变量求解**的地方。
+       *
+       *     x = [];          →  x : array<?1>
+       *     y = x ++ [1];    →  要求 ?1 与 int 一致 → ?1 := int
+       *
+       * 所以先尝试合一（会把未定变量绑到具体类型），再判形状。
+       * 直接 `sameShape` 是不够的：`?1` 与 `int` 形状不同，会被误报成冲突。
+       */
+      if (unify) {
+        const items = unify(l.items, r.items);
+        if (!items.ok) {
+          report(
+            e.pos,
+            "`++` 两侧的数组元素类型必须一致",
+            `左侧是 ${fieldKindName(l.items)}，右侧是 ${fieldKindName(r.items)}` +
+              `（${items.reason}）。`,
+          );
+          return null;
+        }
+        return { kind: "array", items: items.type };
+      }
+      /* 没有合一能力：退化成形状比较（模板检查用） */
+      if (!sameShape(l.items, r.items)) {
+        report(
+          e.pos,
+          "`++` 两侧的数组元素类型必须一致",
+          `左侧是 ${fieldKindName(l.items)}，右侧是 ${fieldKindName(r.items)}。`,
+        );
+        return null;
+      }
+      return { kind: "array", items: l.items };
+    }
+
+    case "arith": {
+      /*
+       * 算术：结果恒为数值。
+       *
+       * 操作数必须都是数值 —— `"a" + 1` 这类在编译期就拒，
+       * 与「`a > b` 只认数值」的规则一致。
+       */
+      const l = typeOfAst(e.left, typeOfField, helperRet, env, aliases, report, unify);
+      const r = typeOfAst(e.right, typeOfField, helperRet, env, aliases, report, unify);
+      const numeric = (t: FieldType | null): boolean =>
+        !!t && (t.kind === "int" || t.kind === "float");
+
+      if (!numeric(l) && e.left.kind !== "number") {
+        report(e.pos, `算术运算的左侧必须是数值`, `实际是 ${l ? fieldKindName(l) : "未知"}`);
+      }
+      if (!numeric(r) && e.right.kind !== "number") {
+        report(e.pos, `算术运算的右侧必须是数值`, `实际是 ${r ? fieldKindName(r) : "未知"}`);
+      }
+
+      /*
+       * 结果类型：
+       *
+       *   `//` / `%`  → 恒为 int（整除与取模不产生小数）
+       *   `/`         → float（除非两边都是 int 且能整除，但静态分不清）
+       *   `**`        → float（负指数会产生小数）
+       *   其余        → 有 float 参与则 float，否则 int
+       */
+      if (e.op === "//" || e.op === "%") return { kind: "int" };
+      const floatish =
+        l?.kind === "float" || r?.kind === "float" || e.op === "/" || e.op === "**";
+      return { kind: floatish ? "float" : "int" };
+    }
+    case "call": {
+      /*
+       * 函数调用的类型，优先级：
+       *   0. **内建函数**（`len` / `subsetOf`）—— 静态返回类型
+       *   1. 注册函数的输出（单输出取唯一键，投影取指定键）
+       *   2. helper 的 returns
+       */
+      const b = getBuiltinFn(e.fn);
+      if (b) return b.ret;
+
+      if (e.project) {
+        const spec = getFunction(e.fn);
+        const out = spec?.outputs[e.project];
+        if (out) return toField(out as never);
+
+        /*
+         * helper 返回对象时的投影：`currentLine(x).time`。
+         *
+         * 注册函数有 `outputs[e.project]`，helper 没有 —— 它的 returns
+         * 就是一个 object schema，按 `project` 下钻即可。
+         *
+         * 这里**不做通用 attr/get**：那种 helper 的 returns 只能是 any，
+         * 会让整条类型链断掉（项目明令禁止）。所以每种取字段的需求都
+         * 由专用 helper 提供，投影只是「取 helper 返回对象的字段」。
+         */
+        const h = helperRet(e.fn);
+        if (h) return typeAtPath(h, e.project);
+        return null;
+      }
+      const helper = helperRet(e.fn);
+      if (helper) return helper;
+      const spec = getFunction(e.fn);
+      if (!spec) return null;
+      const keys = Object.keys(spec.outputs);
+      if (keys.length !== 1) return null;
+      return toField(spec.outputs[keys[0]!] as never);
+    }
+  }
+}
+
+/**
+ * 类型名 → FieldType。
+ *
+ * 模板检查器在局部变量里传的是**可读类型名**（`str` / `array<str>`），
+ * 因为 `template-render` 不想依赖引擎的 FieldType。这里把它转回来。
+ */
+export function nameToFieldType(name: string): FieldType | null {
+  if (name === "str") return { kind: "str" };
+  if (name === "int") return { kind: "int" };
+  if (name === "float") return { kind: "float" };
+  if (name === "bool") return { kind: "bool" };
+  if (name.startsWith("array<") && name.endsWith(">")) {
+    const inner = nameToFieldType(name.slice(6, -1));
+    return inner ? { kind: "array", items: inner } : null;
+  }
+  if (name.startsWith("enum")) return { kind: "enum", values: [] };
+  return null;
+}

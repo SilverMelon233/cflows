@@ -36,6 +36,7 @@
  */
 
 import type { FieldType } from "./field-type.js";
+import { registerName } from "./names.js";
 
 /** 一个内建函数的声明。 */
 export interface BuiltinFn {
@@ -165,6 +166,14 @@ export const BUILTIN_FNS: Record<string, BuiltinFn> = {
 
 /** 全部内建函数名（供「模板里可用的名字」这类检查使用）。 */
 export const BUILTIN_FN_NAMES: readonly string[] = Object.keys(BUILTIN_FNS);
+
+/*
+ * 加载即登记到全局名空间 —— 内建函数名是**保留名**，
+ * 任何 function / helper / 变量都不许占用。
+ */
+for (const name of BUILTIN_FN_NAMES) {
+  registerName(name, "builtin");
+}
 
 /** 是否是内建函数名。 */
 export function isBuiltinFn(name: string): boolean {

@@ -18,7 +18,7 @@
 
 import { parseTemplate, type TplNode } from "./template-ast.js";
 import { parseExprCode } from "./parser.js";
-import type { Expr, CondExpr } from "./ast.js";
+import type { Expr, CondExpr, Pos } from "./ast.js";
 
 /** 抽出模板里所有字段路径引用（含局部变量名，由调用方过滤）。 */
 export function templateFieldRefs(body: string): string[] {
@@ -185,6 +185,8 @@ function collectFrom(e: Expr | CondExpr, out: Set<string>): void {
 export interface FlowHelperCall {
   /** helper 名。 */
   readonly helper: string;
+  /** 调用位置（模板内相对位置，1-based）。 */
+  readonly pos?: Pos;
   /** 各实参的形态：字段路径 / 字面量种类。 */
   readonly args: readonly {
     readonly index: number;
@@ -254,6 +256,7 @@ function collectCallsFrom(e: Expr | CondExpr, out: FlowHelperCall[]): void {
     case "call": {
       out.push({
         helper: e.fn,
+        pos: e.pos,
         args: e.args.map((a, index) => {
           const desc = describeArg(a.value);
           return { index, ...desc };

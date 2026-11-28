@@ -1,6 +1,6 @@
 {
   "name": "@silvermelon233/cflows-dsl",
-  "version": "0.0.9",
+  "version": "0.0.12",
   "description": "cflows DSL (.flow): lexer, parser, checker, lowering and template language",
   "license": "MIT",
   "type": "module",
@@ -28,10 +28,10 @@
     "check": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@silvermelon233/cflows-schema": "0.0.9",
-    "@silvermelon233/cflows-engine": "0.0.9",
+    "@silvermelon233/cflows-schema": "0.0.12",
+    "@silvermelon233/cflows-engine": "0.0.12",
     "zod": "^4.6.7",
-    "@silvermelon233/cflows-helpers": "0.0.9",
+    "@silvermelon233/cflows-helpers": "0.0.12",
     "chevrotain": "^13.2.0"
   }
 }

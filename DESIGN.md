@@ -1,6 +1,6 @@
 # cflows — 设计与拆包方案
 
-> 版本：0.2 · 状态：5 个包全部发布（0.0.9）
+> 版本：0.3 · 状态：5 个包全部发布（0.0.12）
 
 ## 一、定位
 
@@ -182,6 +182,41 @@ if xs isEmpty { }        ✅ 有算子编码
 这条规则由 `dsl/cond-encodable.ts` **单点判定**，checker 与 lower 共用，
 所以报错时机在检查阶段（而不是 lower 阶段）。
 
+### 全局名空间：所有名字共用一张表
+
+这个名字体系里同时存在五类名字，它们**共用一个名空间**：
+
+| 类别 | 例子 | 谁能用 |
+|---|---|---|
+| 内建函数 | `len` / `subsetOf` | flow + 模板 |
+| 宿主 function | `kb.search` | 仅 flow 语句 |
+| 宿主 helper | `fmtDate` | 仅模板 |
+| 模板块关键字 | `if` / `for` / `else` / `endif` / `endfor` | 仅模板 |
+| 用户字段 / 变量 | `planning` / `ok` | 仅 flow |
+
+**任意两类之间不许重名。** 早先它们分布在四个互不通信的注册表里，
+重名完全没人管，后果都是同一种：
+
+```text
+defineFunction("len", …)    检查期和运行期都先查内建 → 注册的永远不跑
+defineHelper("len", …)      同上
+defineHelper("if", …)       模板解析器先当块标签消费 → 永远不跑
+len = 1;                    `len(x)` 是字段还是函数？语义含糊
+```
+
+「注册了但永远不生效」不报错、不崩，只是行为悄悄变成另一套 ——
+这是最难排查的一类 bug。所以一律**在注册期/检查期直接拒**：
+
+```ts
+claimOrThrow(name, owner)   // 注册表用：冲突就 throw
+claimName(name, owner)      // 编译期用：返回冲突，由调用方收集成诊断
+```
+
+名字形态也校验：`function` 允许 `kb.search` 点分；helper / 变量 / 关键字
+必须是裸标识符（模板把 `.` 当路径分隔符，`defineHelper("a.b")` 永远不可达）。
+
+字段只校验**根段**：`planning.type` 占的是 `planning`，`.type` 只是结构。
+
 ## 三、测试场景设计（零业务）
 
 **原则**：测试数据只用中性词（`user` / `order` / `doc` / `score`），
@@ -244,6 +279,9 @@ if xs isEmpty { }        ✅ 有算子编码
 | **条件模型：布尔可赋值** | `ok = xs isEmpty` → `assign` + `expr` |
 | **逻辑操作数是任意表达式** | `a.x && a.y`（带投影的调用）不短路成 false |
 | **内建函数类型检查** | `len(int)` 被拒、`subsetOf` 两侧必须标量数组 |
+| **模板检查独立** | `checkTemplateBody` 不依赖 flow 编译即可运行 |
+| **作用域隔离** | function 进不了模板、helper 进不了 flow、内建两边共享 |
+| **全局名空间** | 五类名字互斥；helper 不许覆盖内建/关键字；字段不许占函数名 |
 
 ### `cflows-traces`
 
@@ -322,7 +360,9 @@ npm publish --workspaces
 | ✅ 5 | 本仓库改为依赖发布版 | 616 单测 + 5 个验证脚本全绿 |
 | ✅ 6 | 条件统一为 `Expr`（见二·五节） | cflows 107 测试全绿 |
 | ✅ 7 | `subsetOf` 降级为内建函数、`isEmpty` 成为算子 | 三层模型落地 |
+| ✅ 8 | 模板检查独立成单元（`checkTemplateBody`） | flow 编译 + 模板检查可分别跑 |
+| ✅ 9 | 全局名空间（内建/function/helper/关键字/字段互斥） | 重名在注册期即拒 |
 
-**当前版本 `0.0.9`**，5 个包全部发布。
+**当前版本 `0.0.12`**，5 个包全部发布。
 
 每个阶段独立可验证，避免一次大爆炸。

@@ -13,6 +13,11 @@
  * const lowered = lowerFlow(parsed.file!, { name: "my_flow", checked });
  * ```
  */
+/*
+ * 保留名（内建函数名）的登记发生在 `template-check.ts` 的模块加载时 ——
+ * 那里是最需要「内建优先」认知的模块，且不依赖 index 被 import。
+ */
+
 export * from "./ast.js";
 export { tokenize, isKw, isPunct, isName, type FlowToken } from "./lexer.js";
 export { parseFlow, parseExprCode, type ParseError } from "./parser.js";
@@ -23,3 +28,4 @@ export * from "./template-ast.js";
 export * from "./template-render.js";
 export * from "./template-refs.js";
 export * from "./template-ws.js";
+export * from "./template-check.js";

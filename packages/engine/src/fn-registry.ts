@@ -29,6 +29,7 @@ import type { z } from "zod";
 import type { Result } from "neverthrow";
 
 import type { NodeFailure } from "./compile.js";
+import { claimOrThrow } from "@silvermelon233/cflows-schema";
 
 /** 一个函数的完整声明。 */
 export interface FunctionSpec {
@@ -71,6 +72,14 @@ export function registerFunction(name: string, spec: FunctionSpec): void {
       `函数 ${name} 重复注册 —— 检查是否有两个模块用了同一个名字`,
     );
   }
+  /*
+   * **全局名空间**：不能与内建函数 / helper / 变量重名。
+   *
+   * 早先三个注册表互不通信，于是 `defineFunction("len", …)` 会静默
+   * 被内建覆盖（检查期和运行期都先查内建）。这种「注册了但永远不生效」
+   * 必须在注册期拒掉。
+   */
+  claimOrThrow(name, "function");
   registry.set(name, spec);
   version += 1;
 }

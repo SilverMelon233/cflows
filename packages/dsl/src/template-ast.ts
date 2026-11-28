@@ -40,6 +40,21 @@
 
 import type { Pos } from "./ast.js";
 import { applyStandalone } from "./template-ws.js";
+import { registerName } from "@silvermelon233/cflows-schema";
+
+/**
+ * 模板块关键字 —— 它们是**语言语法**，不是可注册的名字。
+ *
+ * 登记进全局名空间，防止 `defineHelper("if", …)` / `defineFunction("for", …)`
+ * 这类注册：模板解析器会先把它当块标签消费，注册的实现永远不会被调用。
+ */
+const TEMPLATE_KEYWORDS = ["if", "else", "endif", "for", "endfor"] as const;
+for (const kw of TEMPLATE_KEYWORDS) {
+  registerName(kw, "template-keyword");
+}
+
+/** 模板关键字（供诊断 / 测试）。 */
+export const TEMPLATE_BLOCK_KEYWORDS: readonly string[] = TEMPLATE_KEYWORDS;
 
 /* ══════════════ 语法树 ══════════════ */
 

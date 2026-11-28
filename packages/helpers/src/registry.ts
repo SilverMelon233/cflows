@@ -1,3 +1,5 @@
+import { claimOrThrow } from "@silvermelon233/cflows-schema";
+
 
 export type HelperFn = (...args: unknown[]) => unknown;
 export type Helpers = Record<string, HelperFn>;
@@ -24,6 +26,7 @@ export type Helpers = Record<string, HelperFn>;
  * 排查成本极高。注册期直接炸掉。
  */
 const helperRegistry = new Map<string, HelperFn>();
+
 
 /**
  * 全局 helper 的**稳定快照**（惰性构建，`defineHelper` 时失效）。
@@ -265,6 +268,18 @@ export function defineHelper<F extends (...args: never[]) => unknown>(
     );
   }
   if (helperRegistry.has(name)) throw new Error(`模板 helper ${name} 重复注册`);
+
+  /*
+   * **全局名空间**：不能与内建函数 / function / 变量 / 模板关键字重名。
+   *
+   * 早先这些名字分布在互不通信的注册表里，于是：
+   *
+   *   defineHelper("len", …)   静默被内建覆盖（永远不生效）
+   *   defineHelper("if", …)    模板解析器永远走不到它
+   *
+   * 「注册了但永远不生效」是最难排查的 bug，所以注册期直接拒。
+   */
+  claimOrThrow(name, "helper");
   helperRegistry.set(name, fn as unknown as HelperFn);
   helperTypes.set(name, types);
   globalHelpers = null;

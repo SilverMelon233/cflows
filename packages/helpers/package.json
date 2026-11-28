@@ -1,6 +1,6 @@
 {
   "name": "@silvermelon233/cflows-helpers",
-  "version": "0.0.9",
+  "version": "0.0.12",
   "description": "Template helper registry for cflows: define once, use everywhere",
   "license": "MIT",
   "type": "module",
@@ -28,6 +28,7 @@
     "check": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "zod": "^4.6.7"
+    "zod": "^4.6.7",
+    "@silvermelon233/cflows-schema": "0.0.12"
   }
 }
