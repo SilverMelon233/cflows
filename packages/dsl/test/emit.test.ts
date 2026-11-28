@@ -21,7 +21,7 @@ import assert from "node:assert/strict";
 import { parseFlow } from "../src/parser.ts";
 import { checkFlow } from "../src/checker.ts";
 import { lowerFlow } from "../src/lower.ts";
-import { emitFlow, stmtRanges, condToSource } from "../src/emit.ts";
+import { emitFlow, stmtRanges, condToSource, exprToSource } from "../src/emit.ts";
 import type { FlowContract } from "../../schema/src/field-types.ts";
 import type { StoredFlow } from "../../schema/src/flow-def.ts";
 
@@ -313,4 +313,39 @@ test("condToSource：else 的「前 N 个条件的否定」能还原", () => {
   } as never);
   assert.match(s, /!/);
   assert.match(s, /\|\|/);
+});
+/**
+ * `exprToSource` —— 编辑器填输入框用。
+ *
+ * 关键要求：**与 emitFlow 生成的文本逐字一致**。否则用户在编辑框里看到
+ * 的条件、改完再存回去，会变成另一种写法（多括号、少空格），diff 变脏。
+ */
+test("exprToSource：与生成源码逐字一致（含条件）", () => {
+  const src = `if input.score > 90 && (input.kind == "x" || input.kind == "y") {
+  output.ok = true;
+}
+`;
+  const p = parseFlow(src);
+  assert.deepEqual(p.errors, []);
+  const ifStmt = p.file!.stmts[0]!;
+  assert.equal(ifStmt.kind, "if");
+  const cond = (ifStmt as { branches: { cond?: unknown }[] }).branches[0]!.cond!;
+
+  const fromExpr = exprToSource(cond as never);
+  const generated = emitFlow(p.file!);
+
+  assert.ok(
+    generated.includes(`if ${fromExpr} {`),
+    `exprToSource 应当与生成的 if 行一致：\n  exprToSource: ${fromExpr}\n  生成: ${generated}`,
+  );
+});
+
+test("exprToSource：算术表达式保留必要括号", () => {
+  /* 赋值不能以 `(` 开头，所以把括号放到右侧操作数 */
+  const p = parseFlow(`t = input.a + input.b;\noutput.n = 2 * (t + 1);\n`);
+  const s = p.file!.stmts[1]!;
+  const val = (s as { value: unknown }).value;
+  const text = exprToSource(val as never);
+  /* 必须带括号，否则语义变成 a + b*2 */
+  assert.match(text, /^2 \* \(.*\)$/, text);
 });

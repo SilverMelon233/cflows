@@ -467,6 +467,18 @@ export function stmtRanges(
 export function stmtPos(s: Stmt): Pos {
   return s.pos;
 }
+
+/**
+ * **任意表达式 → 源码**（供可视化编辑器显示用）。
+ *
+ * 与 `emitFlow` 走同一个 `expr()`，所以产出的文本与生成的源码**逐字一致**
+ * —— 前端拿它填「条件输入框」「表达式输入框」，用户看到的就是源码里的样子。
+ *
+ * 这也覆盖 `CondExpr`（`if` 的条件）：`expr()` 本就接受两者。
+ */
+export function exprToSource(e: Expr | CondExpr): string {
+  return expr(e);
+}
 /* ══════════════ `Cond`（存储形态）→ 源码 ══════════════ */
 
 /** 比较算子（`Cond` 侧）。 */
