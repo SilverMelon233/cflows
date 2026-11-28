@@ -41,18 +41,19 @@ import { checkTemplate } from "./template-render.js";
 import { parseExprCode } from "./parser.js";
 import { z as zod } from "zod";
 import { typeAtPath, resolveInTable, sameShape, fieldKindName, ignoreNullishField } from "@silvermelon233/cflows-schema";
-import { TypeEnv } from "@silvermelon233/cflows-schema";
+import { TypeEnv, getBuiltinFn, isBuiltinFn } from "@silvermelon233/cflows-schema";
 import { toField } from "@silvermelon233/cflows-engine";
 import { checkCond, type CondIssue } from "@silvermelon233/cflows-schema";
 import { condAstToStaticCond } from "./eval.js";
+import { unencodableIn } from "./cond-encodable.js";
 import { fromJsonSchema } from "@silvermelon233/cflows-schema";
 import { getFunction } from "@silvermelon233/cflows-engine";
 import type { FlowContract } from "@silvermelon233/cflows-schema";
+import { isBoolExpr, isLiteralExpr, literalValueOf, nonNullOf } from "./ast.js";
 
 import type {
   AssignStmt,
   CondExpr,
-  CondOperand,
   Expr,
   FieldRef,
   FailStmt,
@@ -332,7 +333,7 @@ class Checker {
     const v = s.value;
 
     /* 条件表达式赋值（`ok = a > 0`）→ bool */
-    if (isCondExpr(v)) {
+    if (isBoolExpr(v)) {
       for (const t of s.targets) this.declare(t.path, { kind: "bool" }, t.pos);
       return;
     }
@@ -453,6 +454,18 @@ class Checker {
   }
 
   private collectCall(s: AssignStmt, v: Extract<Expr, { kind: "call" }>): void {
+    /*
+     * **内建函数**（`len` / `subsetOf`）—— 与 `<>`/`++` 同层。
+     *
+     * 它们不在函数注册表里（那是宿主的业务函数），也不需要注册。
+     * 返回类型静态可知 → 直接 declare。
+     */
+    const builtin = getBuiltinFn(v.fn);
+    if (builtin) {
+      for (const t of s.targets) this.declare(t.path, builtin.ret, t.pos);
+      return;
+    }
+
     /*
      * `llm.*` 是**内建形态**，不在函数注册表里。
      * 必须在 getFunction 之前处理，否则会报「未注册的函数」。
@@ -627,7 +640,7 @@ class Checker {
      * 没有类型，类型在 `planning.tags` 等子字段上 —— 那是合法的。
      */
     const isNamespace =
-      !isCondExpr(s.value) &&
+      !isBoolExpr(s.value) &&
       s.value.kind === "call" &&
       s.value.fn === "llm.object";
 
@@ -646,9 +659,17 @@ class Checker {
 
     const v = s.value;
 
-    /* 条件表达式 → 校验它读的字段 */
-    if (isCondExpr(v)) {
-      this.verifyCond(v);
+    /*
+     * 布尔表达式作为**值**（`ok = len(x) > 0`）：
+     *
+     * 这里**不能**调 `verifyCond` —— 那个函数带「必须能落进 `Cond`
+     * （存储形态）」的检查，那是 **`if` 条件**专属的约束。
+     *
+     * 赋值的右侧是**立即求值**的普通表达式（lower 成 `assign` + `expr`），
+     * 因此函数调用、算术都完全合法。只校验内部（字段存在、类型正确）。
+     */
+    if (isBoolExpr(v)) {
+      this.verifyExpr(v);
       return;
     }
 
@@ -673,10 +694,93 @@ class Checker {
     }
   }
 
+  /**
+   * 递归校验一个表达式：字段存在、调用合法、内部表达式递归。
+   *
+   * ## 为什么要覆盖全部节点
+   *
+   * 早先这里只处理 `field` / `array` / `object`，于是**调用、算术、
+   * 比较里的东西完全没被检查** —— `len(input.n)` 这种参数类型错误
+   * 能一路通过编译，直到运行期才表现为 `0`。
+   *
+   * 现在条件也是 `Expr`，`verifyCompare` 会调它校验两侧，所以必须
+   * 完整递归。**不做类型判定**（那是 `exprType` 的事），只负责
+   * 「里面的每个字段都存在、每个调用都合法」。
+   */
   private verifyExpr(e: Expr): void {
-    if (e.kind === "field") this.lookup(e.path, e.pos);
-    else if (e.kind === "array") for (const x of e.items) this.verifyExpr(x);
-    else if (e.kind === "object") for (const f of e.fields) this.verifyExpr(f.value);
+    switch (e.kind) {
+      case "field":
+        this.lookup(e.path, e.pos);
+        return;
+
+      case "array":
+        for (const x of e.items) this.verifyExpr(x);
+        return;
+
+      case "object":
+        for (const f of e.fields) this.verifyExpr(f.value);
+        return;
+
+      case "call":
+        this.verifyCall(e);
+        return;
+
+      case "template":
+        this.verifyTemplate(e);
+        return;
+
+      case "arith":
+      case "concat":
+        this.verifyExpr(e.left);
+        this.verifyExpr(e.right);
+        return;
+
+      case "index":
+        this.verifyExpr(e.target);
+        this.verifyExpr(e.index);
+        return;
+
+      case "slice":
+        this.verifyExpr(e.target);
+        if (e.start) this.verifyExpr(e.start);
+        if (e.end) this.verifyExpr(e.end);
+        return;
+
+      case "attr":
+        this.verifyExpr(e.target);
+        return;
+
+      case "not":
+        this.verifyExpr(e.inner);
+        return;
+
+      case "and":
+      case "or":
+        for (const x of e.items) this.verifyExpr(x);
+        return;
+
+      case "compare":
+        this.verifyExpr(e.left);
+        this.verifyExpr(e.right);
+        return;
+
+      case "elementOf":
+        this.verifyExpr(e.left);
+        if (Array.isArray(e.right)) {
+          for (const x of e.right as readonly Expr[]) this.verifyExpr(x);
+        } else {
+          this.lookup((e.right as { readonly path: string }).path, e.pos);
+        }
+        return;
+
+      case "isEmpty":
+        this.verifyExpr(e.left);
+        return;
+
+      default:
+        /* 字面量（string / number / bool / null）—— 无需校验 */
+        return;
+    }
   }
 
   /**
@@ -777,7 +881,7 @@ class Checker {
     aliases: ReadonlyMap<string, FieldType>,
   ): { message: string; hint?: string }[] {
     const parsed = parseExprCode(code);
-    if (!parsed.expr || !isCondExpr(parsed.expr)) return [];
+    if (!parsed.expr || !isBoolExpr(parsed.expr)) return [];
 
     const cond = condAstToStaticCond(parsed.expr);
     if (!cond) return [];
@@ -851,7 +955,7 @@ class Checker {
      */
     if (e.kind === "bool") return { kind: "bool" };
     /* 其余条件表达式（比较 / 逻辑 / 集合）→ bool */
-    if (isCondExpr(e)) return { kind: "bool" };
+    if (isBoolExpr(e)) return { kind: "bool" };
 
     switch (e.kind) {
       case "string": return { kind: "str" };
@@ -1045,10 +1149,14 @@ class Checker {
       }
       case "call": {
         /*
-         * 函数调用的类型：
+         * 函数调用的类型，优先级：
+         *   0. **内建函数**（`len` / `subsetOf`）—— 静态返回类型
          *   1. 注册函数的输出（单输出取唯一键，投影取指定键）
          *   2. helper 的 returns
          */
+        const b = getBuiltinFn(e.fn);
+        if (b) return b.ret;
+
         if (e.project) {
           const spec = getFunction(e.fn);
           const out = spec?.outputs[e.project];
@@ -1099,6 +1207,30 @@ class Checker {
       for (const a of v.args) {
         if (a.name === "returns") continue; /* 类型表达式，不是值 */
         this.verifyExpr(a.value);
+      }
+      return;
+    }
+
+    /*
+     * **内建函数**（`len` / `subsetOf`）—— 与 `<>` / `++` 同层，
+     * 不在宿主的函数注册表里，也没有 helper 的 returns 声明。
+     *
+     * 它们的实参是**位置**的（`len(x)`、`subsetOf(xs, allowed)`），
+     * 类型校验交给各自的 `checkArgs`。
+     */
+    const builtin = getBuiltinFn(v.fn);
+    if (builtin) {
+      for (const a of v.args) this.verifyExpr(a.value);
+      const inferred = [...v.args]
+        .sort((a, b) => Number(a.name) - Number(b.name))
+        .map((a) => this.exprType(a.value));
+      /*
+       * 有参数推不出类型时不校验 —— 宁可漏报也不要误报。
+       * （表达式本身已在上面 verifyExpr 过，内部错误照样会报。）
+       */
+      if (inferred.every((t): t is FieldType => t !== null)) {
+        const bad = builtin.checkArgs(inferred);
+        if (bad) this.err(v.pos, bad);
       }
       return;
     }
@@ -1205,7 +1337,38 @@ class Checker {
 
   /* ── 条件 ── */
 
-  private verifyCond(c: CondExpr): void {
+  /**
+   * 检查一间 `if` 的条件。
+   *
+   * `c` 是**任意** `Expr` —— 因为条件现在就是普通表达式。两件事：
+   *
+   *   ① 必须整体是 bool（`x + 1` 当条件要报错）
+   *   ② 必须能落进 `Cond`（存储形态）—— 共用 `cond-encodable.ts`
+   */
+  private verifyCond(c: Expr): void {
+    /*
+     * 先判「能不能落进 `Cond`（存储形态）」。
+     *
+     * 这一步与 lower 共用同一份规则，所以下面各分支只需关心**类型**，
+     * 不必再操心「函数调用」—— 那类错误在这里已经报过。
+     *
+     * 注意：**模板**条件不走这里。模板是立即求值的，`${if len(x) > 0}`
+     * 合法（见 `checkTemplateCond`）。
+     */
+    for (const issue of unencodableIn(c)) {
+      this.err(issue.pos, issue.message, issue.hint);
+    }
+
+    /* 整体必须是 bool —— 否则 `if x + 1` 会被当成「非空即真」放过去 */
+    const t = this.exprType(c);
+    if (t && t.kind !== "bool") {
+      this.err(
+        c.pos,
+        `if 的条件必须是 bool，实际是 ${fieldKindName(t)}`,
+        "判空写 `x isEmpty` 或 `len(xs) > 0`，不要直接写字段名。",
+      );
+    }
+
     switch (c.kind) {
       case "and":
       case "or":
@@ -1222,40 +1385,70 @@ class Checker {
       case "elementOf":
         this.verifyElementOf(c);
         return;
-      case "subsetOf":
-        this.verifySubsetOf(c);
+      case "isEmpty":
+        this.verifyIsEmpty(c);
+        return;
+
+      default:
+        /*
+         * 非布尔表达式当条件（`if x`、`if a + b`）。
+         *
+         * 不在这里重复报错 —— 上面 `exprType` 的 bool 判定已经报过了。
+         * 但要继续检查它的内部（字段是否存在、调用是否合法），
+         * 否则「未知字段」这类错会被吞掉。
+         */
+        this.verifyExpr(c);
         return;
     }
   }
 
-  private operandType(o: CondOperand): FieldType | null {
-    if (o.kind === "literal") {
-      if (o.value === null) return null;
-      if (typeof o.value === "string") return { kind: "str" };
-      if (typeof o.value === "number") return Number.isInteger(o.value) ? { kind: "int" } : { kind: "float" };
-      return { kind: "bool" };
+  /**
+   * `x isEmpty` —— 一元算子，只接受 array / str。
+   *
+   * 与 `OPS.isEmpty.fieldKinds` 保持一致：object 的字段编译期固定，
+   * 不存在「空对象」这种运行期状态；数值/布尔没有「空」的概念。
+   */
+  private verifyIsEmpty(c: Extract<CondExpr, { kind: "isEmpty" }>): void {
+    const t = this.operandType(c.left);
+    /*
+     * 左侧可以是任意表达式（含函数调用）—— `x isEmpty` 是**值**的运算，
+     * 不是「字段专属」。`len(x) isEmpty` 没意义，但那是类型错（len
+     * 返回 int），由下面的类型判定拦。
+     */
+    this.verifyExpr(c.left);
+    if (!t) return; /* 推不出：不误报 */
+    if (t.kind !== "array" && t.kind !== "str") {
+      this.err(
+        c.pos,
+        `isEmpty 只接受 array / str：${fieldKindName(t)}`,
+        "object 的字段在编译期固定，没有「空对象」；数值/布尔没有「空」的概念。",
+      );
     }
-    if (o.kind === "call") {
-      /* 调用结果：走表达式类型推导 */
-      return this.typeOfAst(o.expr, (p) => resolveInTable(this.types, p), (n) => {
-        const ht = helperTypeOf(n);
-        if (!ht) return null;
-        try {
-          return fromJsonSchema(zod.toJSONSchema(ht.returns as never, { io: "output" }) as unknown);
-        } catch {
-          return null;
-        }
-      }, {}, new Map());
-    }
-    return resolveInTable(this.types, o.path);
+  }
+
+  /**
+   * 操作数的类型。
+   *
+   * 现在操作数就是普通 `Expr`，所以直接复用完整的表达式类型推导 ——
+   * 不再需要「字面量 / 字段 / 调用」三分支的手写判断。
+   */
+  private operandType(o: Expr): FieldType | null {
+    return this.exprType(o);
   }
 
   private verifyCompare(c: Extract<CondExpr, { kind: "compare" }>): void {
     const lt = this.fieldTypeOf(c.left);
     const rt = this.fieldTypeOf(c.right);
 
-    if (c.left.kind === "field") this.lookup(c.left.path, c.left.pos);
-    if (c.right.kind === "field") this.lookup(c.right.path, c.right.pos);
+    /*
+     * 两侧都要**递归校验内部**。
+     *
+     * 早先只对 `field` 做 lookup，于是 `len(input.n) > 0` 里的
+     * `len(...)` 调用**完全没被检查** —— 参数类型不合法也能通过。
+     * 现在操作数是任意 `Expr`，必须走 `verifyExpr` 才能覆盖调用。
+     */
+    this.verifyExpr(c.left);
+    this.verifyExpr(c.right);
 
     const ordering = c.op === "gt" || c.op === "gte" || c.op === "lt" || c.op === "lte";
 
@@ -1286,8 +1479,8 @@ class Checker {
     }
 
     /* 可空字段参与比较必须写 `!`（与 null 字面量比较除外） */
-    const rightIsNull = c.right.kind === "literal" && c.right.value === null;
-    const leftIsNull = c.left.kind === "literal" && c.left.value === null;
+    const rightIsNull = isLiteralExpr(c.right) && literalValueOf(c.right) === null;
+    const leftIsNull = isLiteralExpr(c.left) && literalValueOf(c.left) === null;
     this.checkNullGuard(c.left, c.pos, c.op, rightIsNull);
     this.checkNullGuard(c.right, c.pos, c.op, leftIsNull);
 
@@ -1322,7 +1515,7 @@ class Checker {
    *
    * `x == null` / `x != null` 例外 —— 那是**有意**比较 null。
    */
-  private checkNullGuard(o: CondOperand, at: Pos, op: string, otherIsNull = false): void {
+  private checkNullGuard(o: Expr, at: Pos, op: string, otherIsNull = false): void {
     if (o.kind !== "field") return;
     const t = resolveInTable(this.types, o.path);
     if (!t || t.nullish !== true) return;
@@ -1340,7 +1533,7 @@ class Checker {
     );
   }
 
-  private fieldTypeOf(o: CondOperand): FieldType | null {
+  private fieldTypeOf(o: Expr): FieldType | null {
     return this.operandType(o);
   }
 
@@ -1364,7 +1557,7 @@ class Checker {
        * 就放行；真正的取值域检查在域校验里做（`literal-out-of-domain`）。
        */
       const lt = this.operandType(c.left);
-      if (c.left.kind === "field") this.lookup(c.left.path, c.left.pos);
+      this.verifyExpr(c.left);
       for (const item of c.right) this.verifyExpr(item);
 
       if (lt) {
@@ -1389,7 +1582,7 @@ class Checker {
     const container = c.right as FieldRef;
     const ct = this.lookup(container.path, container.pos);
     const lt = this.operandType(c.left);
-    if (c.left.kind === "field") this.lookup(c.left.path, c.left.pos);
+    this.verifyExpr(c.left);
 
     if (ct) {
       if (ct.kind !== "array") {
@@ -1411,36 +1604,6 @@ class Checker {
     this.checkNullGuard(c.left, c.pos, "elementOf");
   }
 
-  /** `x subsetOf allowed`：x 的每个元素都在 allowed 里。 */
-  private verifySubsetOf(c: Extract<CondExpr, { kind: "subsetOf" }>): void {
-    const lt = this.operandType(c.left);
-    if (c.left.kind === "field") this.lookup(c.left.path, c.left.pos);
-
-    if (lt && (lt.kind !== "array" || !isScalar(lt.items))) {
-      this.err(
-        c.pos,
-        `subsetOf 的左侧必须是标量数组：${fieldKindName(lt)}`,
-        `只支持 array<标量>；嵌套数组/对象不判相等。`,
-      );
-    }
-
-    if (Array.isArray(c.right)) {
-      for (const item of c.right) this.verifyExpr(item);
-      const lit = this.inferLiteral(c.right[0]!);
-      if (lt && lt.kind === "array" && lit && !sameShape(ignoreNullishField(lt.items), ignoreNullishField(lit))) {
-        this.err(c.pos, `subsetOf 元素类型不一致`, `左侧元素 ${fieldKindName(lt.items)}，字面量 ${fieldKindName(lit)}。`);
-      }
-    } else {
-      const rt = this.lookup((c.right as FieldRef).path, (c.right as FieldRef).pos);
-      if (rt && (rt.kind !== "array" || !isScalar(rt.items))) {
-        this.err(c.pos, `subsetOf 的右侧必须是标量数组：${fieldKindName(rt)}`);
-      } else if (lt && rt && lt.kind === "array" && rt.kind === "array" &&
-        !sameShape(ignoreNullishField(lt.items), ignoreNullishField(rt.items))) {
-        this.err(c.pos, `subsetOf 两侧元素类型不一致`);
-      }
-    }
-    this.checkNullGuard(c.left, c.pos, "subsetOf");
-  }
 }
 
 /**
@@ -1472,23 +1635,6 @@ function literalFitsType(lit: FieldType, target: FieldType): boolean {
 }
 
 /** 判断表达式的 AST 节点是否是条件（`a > 0` 赋值给 bool 字段）。 */
-function isCondExpr(v: Expr | CondExpr): v is CondExpr {
-  return (
-    "kind" in v &&
-    (v.kind === "compare" ||
-      v.kind === "and" ||
-      v.kind === "or" ||
-      v.kind === "not" ||
-      v.kind === "elementOf" ||
-      v.kind === "subsetOf")
-  );
-}
-
-/** 条件形态（含 `true`/`false` 字面量）—— 供模板 if 的类型推导使用。 */
-function isCondLike(v: Expr | CondExpr): v is CondExpr {
-  return v.kind === "bool" || isCondExpr(v);
-}
-
 function lastSeg(p: string): string {
   const parts = p.split(".");
   return parts[parts.length - 1] ?? p;

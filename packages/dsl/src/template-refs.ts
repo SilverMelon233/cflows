@@ -18,7 +18,7 @@
 
 import { parseTemplate, type TplNode } from "./template-ast.js";
 import { parseExprCode } from "./parser.js";
-import type { Expr, CondExpr, CondOperand } from "./ast.js";
+import type { Expr, CondExpr } from "./ast.js";
 
 /** 抽出模板里所有字段路径引用（含局部变量名，由调用方过滤）。 */
 export function templateFieldRefs(body: string): string[] {
@@ -161,31 +161,21 @@ function collectFrom(e: Expr | CondExpr, out: Set<string>): void {
       return;
 
     case "compare":
-      collectOperand(e.left, out);
-      collectOperand(e.right, out);
+      collectFrom(e.left, out);
+      collectFrom(e.right, out);
       return;
 
     case "elementOf":
-    case "subsetOf":
-      collectOperand(e.left, out);
+      collectFrom(e.left, out);
       if (Array.isArray(e.right)) {
         for (const x of e.right as readonly Expr[]) collectFrom(x, out);
       } else {
         out.add((e.right as { readonly path: string }).path);
       }
       return;
-  }
-}
 
-function collectOperand(o: CondOperand, out: Set<string>): void {
-  switch (o.kind) {
-    case "literal":
-      return;
-    case "field":
-      out.add(o.path);
-      return;
-    case "call":
-      collectFrom(o.expr, out);
+    case "isEmpty":
+      collectFrom(e.left, out);
       return;
   }
 }
@@ -304,29 +294,19 @@ function collectCallsFrom(e: Expr | CondExpr, out: FlowHelperCall[]): void {
       for (const x of e.items) collectCallsFrom(x, out);
       return;
     case "compare":
-      collectOperandCalls(e.left, out);
-      collectOperandCalls(e.right, out);
+      collectCallsFrom(e.left, out);
+      collectCallsFrom(e.right, out);
       return;
-    case "elementOf":
-    case "subsetOf": {
-      collectOperandCalls(e.left, out);
+    case "elementOf": {
+      collectCallsFrom(e.left, out);
       const r = e.right;
       if (Array.isArray(r)) for (const x of r as readonly Expr[]) collectCallsFrom(x, out);
       return;
     }
+    case "isEmpty":
+      collectCallsFrom(e.left, out);
+      return;
     default:
-      return;
-  }
-}
-
-function collectOperandCalls(o: CondOperand, out: FlowHelperCall[]): void {
-  switch (o.kind) {
-    case "literal":
-      return;
-    case "field":
-      return;
-    case "call":
-      collectCallsFrom(o.expr, out);
       return;
   }
 }

@@ -154,6 +154,13 @@ interface Codec {
   readonly otherIdx?: number;
   readonly nullIdx?: number;
   readonly term: any;
+  /**
+   * 「容器为空」的自由布尔（仅 `set` codec 有）。
+   *
+   * 与 `members` 配合建立约束：有成员在 → 非空。
+   * 见 `memberOf` 里往 `domain` 追加的那条。
+   */
+  readonly empty?: any;
   readonly domain: any[];
 }
 
@@ -379,7 +386,13 @@ class CodecFactory {
        * 不需要 z3 建模。
        */
       const members = new Map<string, unknown>();
-      codec = { field, kind: "set", members, term: undefined, domain: [] };
+      /*
+       * `isEmpty` 需要一个**自由布尔** —— set codec 里没有「长度」，
+       * 无法从成员推出是否为空（成员集只含条件里出现过的值）。
+       * 约束由 `memberOf` 在成员创建时追加：有了成员就一定非空。
+       */
+      const empty = this.Z3.Bool.const(`empty_${sanitize(field)}`);
+      codec = { field, kind: "set", members, empty, term: undefined, domain: [] };
       this.codecs.set(field, codec);
       return codec;
     }
@@ -568,31 +581,6 @@ function encodeCond(
       return membershipTerm(right, left, ctx, Z3);
     }
 
-    /*
-     * `x subsetOf container`（两侧都是变量）：
-     * 对任一出现过的成员名 m，`m ∈ x → m ∈ container`。
-     */
-    if (c.op === "subsetOf") {
-      const left = ctx.get(fieldOf(c));
-      const right = ctx.get(otherField);
-      if (left.kind !== "set" || right.kind !== "set") {
-        noteUnencodable(unencodable, c);
-        return Z3.Bool.val(mode === "over");
-      }
-      const names = new Set<string>([
-        ...(left.members as Map<string, unknown>).keys(),
-        ...(right.members as Map<string, unknown>).keys(),
-      ]);
-      if (names.size === 0) return Z3.Bool.val(true);
-      return Z3.And(
-        ...[...names].map((name) => {
-          const inLeft = memberOf(left, name, Z3);
-          const inRight = memberOf(right, name, Z3);
-          return Z3.Or(Z3.Not(inLeft), inRight);
-        }),
-      );
-    }
-
     const left = ctx.get(fieldOf(c));
     const right = ctx.get(otherField);
     const l = left.term;
@@ -631,6 +619,7 @@ function encodeCond(
       literal: (t: unknown, v: Literal) => encodeEq(codec, v, Z3) ?? null,
       isNumeric: codec.kind === "int" || codec.kind === "real",
       isInteger: codec.kind === "int",
+      empty: codec.kind === "set" ? () => codec.empty : undefined,
       member:
         codec.kind === "set"
           ? (v: Literal) => {
@@ -650,7 +639,7 @@ function encodeCond(
 
   if (term === null) {
     /*
-     * 算子明确声明「无法编码」（目前是 `subsetOf` 的字面量形态）。
+     * 算子明确声明「无法编码」。
      *
      * **不能一律当 false**：`false` 是 under 近似，用在互斥证明里会让
      * 「两个都不可能成立」被误判为互斥（等于放行一个运行期必冲突的配置）。
@@ -726,6 +715,21 @@ function memberOf(container: Codec, name: string, Z3: Z3Api): any {
   if (b === undefined) {
     b = Z3.Bool.const(`mem_${sanitize(container.field)}_${sanitize(name)}`);
     map.set(name, b);
+
+    /*
+     * 「这个成员在容器里」→「容器非空」：
+     *
+     *     ¬empty ∨ ¬member        （等价于 member → ¬empty）
+     *
+     * 追加到 codec.domain，求解前统一 add 进 solver（见 228/874/972 行）。
+     *
+     * 方向是**可靠**的：它只禁止「既空又有成员」这种自相矛盾的状态，
+     * 不声称「没有成员就是空」—— 成员集只枚举条件里出现过的值，
+     * 真实容器可能还有别的元素。
+     */
+    if (container.empty !== undefined) {
+      container.domain.push(Z3.Or(Z3.Not(container.empty), Z3.Not(b)));
+    }
   }
   return b;
 }

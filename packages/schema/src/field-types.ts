@@ -291,7 +291,16 @@ export function collectFieldTypes(
          * 两者都没有就**不登记** —— materialize 会报「目标没有类型」，
          * 因为那等于让 assign 偷偷声明类型，破坏「每个字段类型唯一可确定」。
          */
-        for (const target of Object.keys(n.assign)) {
+        /*
+         * `assign` 与 `expr` 都是「往已有字段写值」，目标类型来源相同。
+         * 两者都要登记 —— 早先只扫了 `assign`，于是表达式赋值
+         * （`ok = x isEmpty`）的目标 `__out.ok` 从未入表，materialize
+         * 会报「表达式目标没有类型」。
+         */
+        for (const target of [
+          ...Object.keys(n.assign ?? {}),
+          ...Object.keys((n as { expr?: Record<string, unknown> }).expr ?? {}),
+        ]) {
           if (env.get(target)) {
             produced.push(target);
             continue;

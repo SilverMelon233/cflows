@@ -115,6 +115,18 @@ export interface AssignNode extends CommonNode, Triggerable {
   readonly from: Record<string, string>;
   /** 目标字段 → 常量值。 */
   readonly literal: Record<string, unknown>;
+  /**
+   * 目标字段 → **已编译好的求值函数**（`n = len(docs)` 这类）。
+   *
+   * ## 为什么是函数而不是 AST
+   *
+   * AST 求值器（`evalValue`）在 **dsl 包**里，而 engine 不能依赖 dsl
+   * （否则 dsl ↔ engine 成环）。所以由 `materialize` 的调用方把
+   * 「AST → 求值函数」的编译器注入进来，绑定阶段闭包进去。
+   *
+   * 这样 engine 保持与语法无关：它只知道「调这个函数拿值」。
+   */
+  readonly evalExpr?: Record<string, (read: (field: string) => unknown) => unknown>;
 }
 
 /**
@@ -590,6 +602,12 @@ function runAssign(
   const out: Record<string, unknown> = {};
 
   for (const target of Object.keys(node.outputs)) {
+    /* 表达式赋值：`n = len(docs)` —— 调闭包求值 */
+    const ev = node.evalExpr?.[target];
+    if (ev) {
+      out[target] = ev((f) => input[f]);
+      continue;
+    }
     if (target in node.literal) {
       out[target] = node.literal[target];
       continue;

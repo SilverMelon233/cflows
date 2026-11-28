@@ -28,12 +28,13 @@
 
 import type { FieldType } from "@silvermelon233/cflows-schema";
 import type { StoredFlow, StoredNode } from "@silvermelon233/cflows-schema";
-import type { Cond } from "@silvermelon233/cflows-schema";
+import { getBuiltinFn, type Cond } from "@silvermelon233/cflows-schema";
+import { unencodableIn } from "./cond-encodable.js";
+import { isBoolExpr, isFieldRef, isLiteralExpr, literalValueOf as literalValOf } from "./ast.js";
 
 import type {
   AssignStmt,
   CondExpr,
-  CondOperand,
   Expr,
   FailStmt,
   FlowFile,
@@ -290,19 +291,34 @@ class Lowerer {
       return;
     }
 
-    /* 条件表达式赋值（`ok = a > 0`）→ 没有对应节点，报错 */
-    if (isCondExpr(v)) {
-      this.err(
-        s.pos,
-        "条件表达式不能直接赋值",
-        "条件只能出现在 if 里。需要把布尔结果写成字段，用一个返回 bool 的 function。",
-      );
+    /*
+     * 条件表达式赋值（`ok = a > 0`）→ **表达式赋值**。
+     *
+     * `evalValue` 本来就能求值条件 AST（`isCondAst` → `evalCondAst`），
+     * 所以把布尔结果写进字段是纯求值，不需要 function 节点。
+     * 这样 `ok = xs subsetOf (...)` / `ok = n > 0` 走同一条路。
+     */
+    if (isBoolExpr(v)) {
+      this.lowerExprAssign(s, when);
       return;
     }
 
     /* 函数 / llm 调用 */
     if (v.kind === "call") {
       this.lowerCall(s, v, when);
+      return;
+    }
+
+    /*
+     * 算术 / 拼接 / 索引 / 切片 / attr / 内建函数调用 → **表达式赋值**。
+     *
+     * 这些都是「值位置的计算」，运行期一次求值即可，不该变成 DAG 节点。
+     */
+    if (
+      v.kind === "arith" || v.kind === "concat" || v.kind === "index" ||
+      v.kind === "slice" || v.kind === "attr"
+    ) {
+      this.lowerExprAssign(s, when);
       return;
     }
 
@@ -315,6 +331,15 @@ class Lowerer {
     v: Extract<Expr, { kind: "call" }>,
     when: Cond | undefined,
   ): void {
+    /*
+     * **内建函数**（`len` / `subsetOf`）在 lower 阶段走「表达式赋值」，
+     * 与算术/拼接同一条路 —— 不产生 function 节点。
+     */
+    if (getBuiltinFn(v.fn)) {
+      this.lowerExprAssign(s, when);
+      return;
+    }
+
     const first = this.redirectResponseTarget(s.targets[0]!.path);
 
     /* llm.text */
@@ -387,6 +412,33 @@ class Lowerer {
     });
   }
 
+  /**
+   * **表达式赋值**：`n = len(docs)` / `tasks = a ++ b`。
+   *
+   * 产出一个 `assign` 节点，值放在 `expr` 里（AST 原样序列化）。
+   * 运行期由 `nodes.ts` 的 `runAssign` 用 `evalValue` 求值。
+   *
+   * ## 为什么需要它
+   *
+   * 内建函数（`len` / `subsetOf`）和算术/拼接都是**值位置**的计算，
+   * 不产生 function 节点（那是一次 DAG 调度 + 可能的外部调用）。
+   * 它们应该是一次纯求值 —— 所以走 assign + expr。
+   */
+  private lowerExprAssign(s: AssignStmt, when: Cond | undefined): void {
+    const expr: Record<string, unknown> = {};
+    for (const tgt of s.targets) {
+      expr[this.redirectResponseTarget(tgt.path)] = s.value;
+    }
+    this.nodes.push({
+      kind: "assign",
+      id: this.ids.alloc("assign", s.targets[0]!.path),
+      /* `assign` 必填（schema 要求），表达式赋值时给空对象 */
+      assign: {},
+      expr: expr as never,
+      ...(when ? { when } : {}),
+    });
+  }
+
   /** 字面量 / 字段引用赋值 → assign 节点。 */
   private lowerAssignNode(s: AssignStmt, when: Cond | undefined): void {
     const assign: Record<string, unknown> = {};
@@ -398,7 +450,7 @@ class Lowerer {
       const dst = this.redirectResponseTarget(tgt.path);
 
       /* 字段引用 */
-      if (!isCondExpr(v) && v.kind === "field") {
+      if (v.kind === "field") {
         assign[dst] = v.path;
         from[dst] = v.path;
         continue;
@@ -437,12 +489,11 @@ class Lowerer {
    * 关键转换：
    *
    *   `x elementOf container`   →  {field: <容器>, op:"elementOf", ...}
-   *   `x subsetOf allowed`      →  {field: <左侧>, op:"subsetOf", ...}
    *
    * 也就是「表面语法是元素在左，存储层是容器在 field」—— 因为 Cond 的
    * field 只能是字段名，而容器通常是字段。
    */
-  private toCond(c: CondExpr): Cond {
+  private toCond(c: Expr): Cond {
     switch (c.kind) {
       case "bool":
         /* 常量条件：用 `true == true` 表达（引擎没有 bool 字面量条件） */
@@ -459,35 +510,91 @@ class Lowerer {
         return this.compareCond(c);
       case "elementOf":
         return this.elementOfCond(c);
-      case "subsetOf":
-        return this.subsetOfCond(c);
+      case "isEmpty":
+        return this.isEmptyCond(c);
+
+      default:
+        /*
+         * 裸字段当条件：`if planning.blocked { ... }`。
+         *
+         * 这是**合法且常用**的写法（字段本身是 bool）。`Cond` 没有
+         * 「裸字段」形态，所以降级成 `field == true`，语义完全相同。
+         *
+         * 其余非 bool 的值表达式（`if a + b`）checker 已拒，这里兜底。
+         */
+        if (c.kind === "field") {
+          return {
+            field: c.path,
+            op: "eq",
+            value: true,
+            ...(c.nonNull ? { nonNull: true } : {}),
+          } as Cond;
+        }
+        this.err(
+          c.pos,
+          `if 的条件必须是 bool，实际是 ${c.kind}`,
+          "判空写 `x isEmpty` 或 `len(xs) > 0`。",
+        );
+        return { field: "__alwaysTrue", op: "eq", value: true };
     }
+  }
+
+  /**
+   * `x isEmpty` → `{field: <x>, op:"isEmpty"}`。
+   *
+   * **一元算子**：没有右操作数，所以不需要任何组合处理。
+   */
+  private isEmptyCond(c: Extract<CondExpr, { kind: "isEmpty" }>): Cond {
+    if (isFieldRef(c.left)) {
+      return {
+        field: c.left.path,
+        op: "isEmpty",
+        ...(c.left.nonNull ? { nonNull: true } : {}),
+      } as Cond;
+    }
+    /*
+     * 字面量 / 函数调用判空：Cond 只能装字段名，装不下。
+     * `n = len(xs); if n == 0` 是等价写法。
+     */
+    this.err(
+      c.pos,
+      "isEmpty 的左侧必须是字段",
+      c.left.kind === "call"
+        ? "条件里不能直接调用函数。用 `n = len(x); if n == 0`。"
+        : "字面量没有「空」的概念。",
+    );
+    return { field: "__alwaysTrue", op: "eq", value: true };
   }
 
   private compareCond(c: Extract<CondExpr, { kind: "compare" }>): Cond {
     const op = c.op;
-    const isNull = (o: CondOperand): boolean => o.kind === "literal" && o.value === null;
 
     /* 字段 vs 字面量（含 null） */
-    if (c.left.kind === "field" && c.right.kind === "literal") {
+    if (isFieldRef(c.left) && isLiteralExpr(c.right)) {
       return {
         field: c.left.path,
         op,
-        value: c.right.value,
+        value: literalValOf(c.right) as never,
         ...(c.left.nonNull ? { nonNull: true } : {}),
       } as Cond;
     }
     /* 字面量 vs 字段 —— 反转比较方向 */
-    if (c.left.kind === "literal" && c.right.kind === "field") {
+    if (isLiteralExpr(c.left) && isFieldRef(c.right)) {
       const flipped = flipOp(op);
       return {
         field: c.right.path,
         op: flipped,
-        value: c.left.value,
+        value: literalValOf(c.left) as never,
         ...(c.right.nonNull ? { nonNull: true } : {}),
       } as Cond;
     }
-    /* 含函数调用：.flow 的 when 不支持（Cond 的 field 只能是字段名） */
+    /*
+     * 含函数调用 —— **防御性兜底**。
+     *
+     * 正常路径上 `unencodableIn` 已在 checker 阶段报过，lower 不会被调用
+     * （`lowerFlow` 只接受通过检查的文件）。这里留着是因为 `lowerFlow`
+     * 也可能被直接调用（脚本、测试），不能让静默错误溜进 `Cond`。
+     */
     if (c.left.kind === "call" || c.right.kind === "call") {
       this.err(
         c.pos,
@@ -510,7 +617,6 @@ class Lowerer {
 
     /* 字面量 vs 字面量：常量比较，编译期可判 —— 这里退化成恒真/恒假 */
     this.err(c.pos, "两侧都是字面量的比较没有运行期意义");
-    void isNull;
     return { field: "__alwaysTrue", op: "eq", value: true };
   }
 
@@ -524,7 +630,7 @@ class Lowerer {
      *   x 是字段   → {field:容器, op:"elementOf", otherField:x}
      *   右侧是元组 → 无法用 field 表达容器（元组不是字段）→ 报错
      */
-    if (Array.isArray(c.right)) {
+    if (isTuple(c.right)) {
       /*
        * `x elementOf ("a","b")`：容器是字面量元组。
        *
@@ -532,14 +638,38 @@ class Lowerer {
        *   {field:x, op:"elementOf", values:["a","b"]}
        * 这正好是「x 的取值 ∈ 集合」的语义，与 elementOf 的双向性一致。
        */
-      if (c.left.kind !== "field") {
+      if (!isFieldRef(c.left)) {
         this.err(c.pos, "elementOf 的左侧必须是字段（右侧是字面量元组时）");
         return { field: "__alwaysTrue", op: "eq", value: true };
       }
+
+      /*
+       * 元组元素必须**真的是常量**。
+       *
+       * 早先这里直接 `map(literalValueOf)`，而 `literalValueOf` 对不支持的
+       * 表达式返回 `null` —— 于是 `("a", len(x))` 会静默变成 `["a", null]`，
+       * 产出一个语义错误但能通过 z3 的条件。这里改成显式拒绝。
+       */
+      const values: (string | number | boolean | null)[] = [];
+      for (const item of c.right) {
+        if (!isLiteralExpr(item)) {
+          this.err(
+            item.pos,
+            "elementOf 的字面量元组里只能是字面量",
+            "函数调用/字段引用请写成 `x elementOf allowed` 的形式。",
+          );
+          continue;
+        }
+        values.push(literalValOf(item) as string | number | boolean | null);
+      }
+      if (values.length !== c.right.length) {
+        return { field: "__alwaysTrue", op: "eq", value: true };
+      }
+
       return {
         field: c.left.path,
         op: "elementOf",
-        values: c.right.map(literalValueOf),
+        values,
         ...(c.left.nonNull ? { nonNull: true } : {}),
       } as Cond;
     }
@@ -550,19 +680,26 @@ class Lowerer {
      *
      * 只有容器本身是字面量时才需要 `literal` 左操作数形态。
      */
-    const container = (c.right as { kind: "field"; path: string }).path;
+    /*
+     * 走到这里 c.right 一定不是元组（上面 return 了）—— 是字段引用。
+     */
+    if (isTuple(c.right)) {
+      this.err(c.pos, "elementOf 的右侧必须是字段或字面量元组");
+      return { field: "__alwaysTrue", op: "eq", value: true };
+    }
+    const container = (c.right as { readonly path: string }).path;
 
     /* 元素是字面量：{field:容器, op:elementOf, values:[元素]} */
-    if (c.left.kind === "literal") {
+    if (isLiteralExpr(c.left)) {
       return {
         field: container,
         op: "elementOf",
-        values: [c.left.value as never],
+        values: [literalValOf(c.left) as never],
       } as unknown as Cond;
     }
 
     /* 元素是字段：{field:容器, op:elementOf, otherField:元素} */
-    if (c.left.kind !== "field") {
+    if (!isFieldRef(c.left)) {
       this.err(c.pos, "elementOf 的左侧必须是字段或字面量");
       return { field: container, op: "elementOf", values: [] } as unknown as Cond;
     }
@@ -571,28 +708,6 @@ class Lowerer {
       op: "elementOf",
       otherField: c.left.path,
       ...(c.left.nonNull ? { otherNonNull: true } : {}),
-    } as unknown as Cond;
-  }
-
-  private subsetOfCond(c: Extract<CondExpr, { kind: "subsetOf" }>): Cond {
-    /* `x subsetOf allowed`：field 是**左侧**（子集） */
-    if (c.left.kind !== "field") {
-      this.err(c.pos, "subsetOf 的左侧必须是字段");
-      return { field: "__alwaysTrue", op: "eq", value: true };
-    }
-    if (Array.isArray(c.right)) {
-      return {
-        field: c.left.path,
-        op: "subsetOf",
-        values: c.right.map(literalValueOf),
-        ...(c.left.nonNull ? { nonNull: true } : {}),
-      } as Cond;
-    }
-    return {
-      field: c.left.path,
-      op: "subsetOf",
-      otherField: (c.right as { kind: "field"; path: string }).path,
-      ...(c.left.nonNull ? { nonNull: true } : {}),
     } as unknown as Cond;
   }
 
@@ -742,21 +857,19 @@ function typeExprToRecord(t: TypeExpr): Record<string, FieldType> {
   return t.fields;
 }
 
-function isCondExpr(v: Expr | CondExpr): v is CondExpr {
-  return (
-    "kind" in v &&
-    (v.kind === "compare" ||
-      v.kind === "and" ||
-      v.kind === "or" ||
-      v.kind === "not" ||
-      v.kind === "elementOf" ||
-      v.kind === "subsetOf")
-  );
-}
-
 function lastSeg(p: string): string {
   const parts = p.split(".");
   return parts[parts.length - 1] ?? p;
+}
+
+/**
+ * `elementOf` 右侧是不是字面量元组。
+ *
+ * `right` 的类型是 `readonly Expr[] | FieldRef`，而 `Array.isArray` 只把
+ * `any[]` 收窄，对 `readonly T[]` 不收窄 —— 所以自己写一个。
+ */
+function isTuple(r: readonly Expr[] | { readonly path: string }): r is readonly Expr[] {
+  return Array.isArray(r);
 }
 
 /** 对外入口。 */

@@ -72,3 +72,67 @@ test("Z3UnavailableError 是独立的错误类型（不混进「证明失败」�
   assert.match(e.message, /boom/);
   assert.match(e.message, /npm install/);
 });
+
+/* ══════════════ isEmpty 的 z3 编码 ══════════════ */
+
+const arrTable = {
+  tags: { type: "array", items: { type: "string" } },
+} as never;
+
+/**
+ * `x isEmpty` 与 `x elementOf ("a")` 必须**互斥**：
+ * 空数组不可能含有成员 "a"。
+ *
+ * 编码依据：`member(m) → ¬empty`（见 coverage.ts 的 memberOf）。
+ */
+test("isEmpty：与 elementOf 互斥（空 ⇏ 有成员）", async () => {
+  const r = await proveMutualExclusion({
+    table: arrTable,
+    producers: [
+      { id: "empty", when: { field: "tags", op: "isEmpty" } },
+      { id: "has", when: { field: "tags", op: "elementOf", values: ["a"] } },
+    ],
+  } as never);
+  assert.equal(r.exclusive, true, JSON.stringify(r));
+});
+
+/**
+ * `isEmpty` / `elementOf` 两者**不构成穷尽**：
+ * 「非空但只含 "b"」既不是空、也不含 "a" —— 这就是缺口。
+ *
+ * 这个方向是**保守**的：编码不声称 `empty ∨ member(a)` 恒真。
+ */
+test("isEmpty：与 elementOf 不穷尽（可能非空且无该成员）", async () => {
+  const r = await proveExhaustive({
+    table: arrTable,
+    producers: [
+      { id: "empty", when: { field: "tags", op: "isEmpty" } },
+      { id: "has", when: { field: "tags", op: "elementOf", values: ["a"] } },
+    ],
+  } as never);
+  assert.equal(r.exhaustive, false, "存在「非空且无 a」的取值");
+});
+
+/** `isEmpty` 与其否定必然穷尽（排中律）。 */
+test("isEmpty：与自身否定穷尽", async () => {
+  const r = await proveExhaustive({
+    table: arrTable,
+    producers: [
+      { id: "empty", when: { field: "tags", op: "isEmpty" } },
+      { id: "nonempty", when: { not: { field: "tags", op: "isEmpty" } } },
+    ],
+  } as never);
+  assert.equal(r.exhaustive, true, JSON.stringify(r));
+});
+
+/** `isEmpty` 与其否定互斥（同一取值不可能既空又非空）。 */
+test("isEmpty：与自身否定互斥", async () => {
+  const r = await proveMutualExclusion({
+    table: arrTable,
+    producers: [
+      { id: "empty", when: { field: "tags", op: "isEmpty" } },
+      { id: "nonempty", when: { not: { field: "tags", op: "isEmpty" } } },
+    ],
+  } as never);
+  assert.equal(r.exclusive, true, JSON.stringify(r));
+});

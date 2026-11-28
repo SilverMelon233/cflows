@@ -736,10 +736,10 @@ function fieldsIn(c: Cond, into: Set<string> = new Set()): Set<string> {
  *   in           要求 —— `null in (...)` 没有意义
  *   contains*    要求 —— `null contains x` 没有意义
  */
-/** 这个条件里是否有针对该字段的集合算子（elementOf / subsetOf）。 */
+/** 这个条件里是否有针对该字段的集合算子（elementOf）。 */
 function containsSetOp(c: Cond, field: string): boolean {
   for (const leaf of leavesIn(c)) {
-    if (leaf.field === field && (leaf.op === "elementOf" || leaf.op === "subsetOf")) return true;
+    if (leaf.field === field && leaf.op === "elementOf") return true;
   }
   return false;
 }
@@ -800,14 +800,10 @@ function leavesIn(c: Cond, out: Leaf[] = []): Leaf[] {
  * 这与运行期 eval 的分派规则完全一致（都是看 `Array.isArray(v)`），
  * 但编译期只能看类型 —— 两者必须给出相同结论。
  *
- * subsetOf：field 永远是数组，values 是允许的元素 → 期望 = 元素类型。
  */
 function inElementTypeOf(op: OpName, fieldType: FieldType): FieldType | null {
   if (op === "elementOf") {
     return fieldType.kind === "array" ? fieldType.items : fieldType;
-  }
-  if (op === "subsetOf") {
-    return fieldType.kind === "array" ? fieldType.items : null;
   }
   return null;
 }
@@ -815,7 +811,7 @@ function inElementTypeOf(op: OpName, fieldType: FieldType): FieldType | null {
 /**
  * 取这个叶子条件里「按期望类型校验」的字面量。
  *
- *   elementOf / subsetOf 都用 `values`（元组）
+ *   elementOf 用 `values`（元组）
  */
 function literalsOfLeaf(when: Cond, leaf: Leaf): readonly Literal[] {
   /* 找到对应叶子的原始对象（leavesIn 丢掉了 values） */

@@ -26,7 +26,6 @@ import { allTokens, isKw, isPunct } from "./lexer.js";
 import type {
   AssignStmt,
   CondExpr,
-  CondOperand,
   Expr,
   FailStmt,
   FlowFile,
@@ -37,6 +36,7 @@ import type {
   TypeExpr,
   HelperStmt,
   ArithExpr,
+  FieldRef,
 } from "./ast.js";
 import type { FlowToken } from "./lexer.js";
 
@@ -124,10 +124,9 @@ class FlowParser extends EmbeddedActionsParser {
    * 与 `interpCode` 的区别：这里只解析**值/条件表达式**，不处理
    * `for` / `if` 块（那些由 template-render 的 classifyInterp 处理）。
    */
-  public expressionOnly = this.RULE("expressionOnly", (): Expr | CondExpr => {
-    return this.startsCond()
-      ? this.subTyped<CondExpr>(this.condExpr)
-      : this.subTyped<Expr>(this.expr);
+  public expressionOnly = this.RULE("expressionOnly", (): Expr => {
+    /* `condExpr` 是 `expr` 的超集，一条规则覆盖值与条件两种形态 */
+    return this.subTyped<Expr>(this.condExpr);
   });
 
   /* ══════════════ 文件 ══════════════ */
@@ -336,9 +335,13 @@ class FlowParser extends EmbeddedActionsParser {
     }
 
     this.CONSUME(AssignTok);
-    const value = this.startsCond()
-      ? this.subTyped<CondExpr>(this.condExpr)
-      : this.subTyped<Expr>(this.expr);
+    /*
+     * 右侧统一走 `condExpr` —— 它是 `expr` 的**超集**（多一层比较/逻辑）。
+     *
+     * 早先这里靠 `startsCond()` 前瞻扫描来决定走哪条，但那只认 8 个
+     * 算子关键字，于是 `ok = x isEmpty`、`ok = a + b > 5` 都会走错分支。
+     */
+    const value = this.subTyped<Expr>(this.condExpr);
     this.consumeSemicolon();
 
     return { kind: "assign", targets, value, pos: start };
@@ -869,74 +872,88 @@ class FlowParser extends EmbeddedActionsParser {
     return { kind: "field", path, nonNull, pos: posOf(start) };
   });
 
-  /* ══════════════ 条件 ══════════════ */
+  /* ══════════════ 条件（布尔表达式） ══════════════ */
+
+  /*
+   * ## 条件就是表达式
+   *
+   * 条件不再是平行语法，而是**在通用表达式之上加一层**：
+   *
+   *   condExpr   := condAnd { `||` condAnd }            → or
+   *   condAnd    := condNot { `&&` condNot }             → and
+   *   condNot    := `!` condNot | `(` condExpr `)` | comparison
+   *   comparison := additive [ 比较符 additive ] | additive `elementOf` ... | additive `isEmpty`
+   *
+   * 这样模板里的 `${if a + b > 5}` 天然可用（`a + b` 走 additive），
+   * 而 flow 的 `if len(x) > 0` 也能解析 —— 能不能落进 `Cond`（存储）
+   * 是 checker / lower 的事，不是语法的事。
+   */
 
   /** `c1 || c2` */
-  private condExpr = this.RULE("condExpr", (): CondExpr => {
+  private condExpr = this.RULE("condExpr", (): Expr => {
     const start = posOf(this.LA(1));
-    const items: CondExpr[] = [this.subTyped<CondExpr>(this.condAnd)];
+    const items: Expr[] = [this.subTyped<Expr>(this.condAnd)];
     while (isPunct(this.LA(1), "OrOr")) {
       this.CONSUME(OrOrTok);
-      items.push(this.subTyped<CondExpr>(this.condAnd));
+      items.push(this.subTyped<Expr>(this.condAnd));
     }
     return items.length === 1 ? items[0]! : { kind: "or", items, pos: start };
   });
 
   /** `c1 && c2` */
-  private condAnd = this.RULE("condAnd", (): CondExpr => {
+  private condAnd = this.RULE("condAnd", (): Expr => {
     const start = posOf(this.LA(1));
-    const items: CondExpr[] = [this.subTyped<CondExpr>(this.condNot)];
+    const items: Expr[] = [this.subTyped<Expr>(this.condNot)];
     while (isPunct(this.LA(1), "AndAnd")) {
       this.CONSUME(AndAndTok);
-      items.push(this.subTyped<CondExpr>(this.condNot));
+      items.push(this.subTyped<Expr>(this.condNot));
     }
     return items.length === 1 ? items[0]! : { kind: "and", items, pos: start };
   });
 
   /** `!c` */
-  private condNot = this.RULE("condNot", (): CondExpr => {
+  private condNot = this.RULE("condNot", (): Expr => {
     const start = posOf(this.LA(1));
     if (isPunct(this.LA(1), "Bang")) {
       this.CONSUME(BangTok);
-      return { kind: "not", inner: this.subTyped<CondExpr>(this.condNot), pos: start };
+      return { kind: "not", inner: this.subTyped<Expr>(this.condNot), pos: start };
     }
     if (isPunct(this.LA(1), "LParen")) {
       this.CONSUME(LParenTok);
-      const inner = this.subTyped<CondExpr>(this.condExpr);
+      const inner = this.subTyped<Expr>(this.condExpr);
       this.CONSUME(RParenTok);
       return inner;
     }
-    return this.subTyped<CondExpr>(this.comparison);
+    return this.subTyped<Expr>(this.comparison);
   });
 
   /**
-   * `a op b` / `x in (...)` / `c contains x` / `true` / `false`
+   * `a op b` / `x elementOf container` / `x isEmpty` / 裸表达式。
+   *
+   * 左侧先走**完整的算术/拼接链** —— 所以 `a + b > 5` 自然成立。
    */
-  private comparison = this.RULE("comparison", (): CondExpr => {
+  private comparison = this.RULE("comparison", (): Expr => {
     const start = posOf(this.LA(1));
-
-    /* 布尔字面量作为条件 */
-    if (isKw(this.LA(1), "true")) {
-      this.CONSUME(IdentTok);
-      return { kind: "bool", value: true, pos: start };
-    }
-    if (isKw(this.LA(1), "false")) {
-      this.CONSUME2(IdentTok);
-      return { kind: "bool", value: false, pos: start };
-    }
-
-    const left = this.subTyped<CondOperand>(this.condOperand);
+    const left = this.subTyped<Expr>(this.concatExpr);
 
     /*
-     * `x elementOf container` / `x subsetOf allowed`
+     * `x isEmpty` —— **一元算子**，没有右操作数。
+     * 必须在比较符判断**之前**处理，否则 `isEmpty` 会被当字段名。
+     */
+    if (isKw(this.LA(1), "isEmpty")) {
+      this.CONSUME4(IdentTok);
+      return { kind: "isEmpty", left, pos: start };
+    }
+
+    /*
+     * `x elementOf container`
      *
      * 表面语法是数学写法（元素在左）；lower 时把容器填进 Cond 的 field。
+     * `subsetOf` 不在这里 —— 它是内建函数（值位置）。
      */
-    if (isKw(this.LA(1), "elementOf") || isKw(this.LA(1), "subsetOf")) {
-      const opTok = this.CONSUME3(IdentTok);
-      const op = opTok.image as "elementOf" | "subsetOf";
-      /* 右侧：字面量元组 `(a, b)`，或容器字段 */
-      let right: readonly Expr[] | { kind: "field"; path: string; nonNull: boolean; pos: Pos };
+    if (isKw(this.LA(1), "elementOf")) {
+      this.CONSUME3(IdentTok);
+      let right: readonly Expr[] | FieldRef;
       if (isPunct(this.LA(1), "LParen")) {
         this.CONSUME(LParenTok);
         const items: Expr[] = [];
@@ -951,90 +968,39 @@ class FlowParser extends EmbeddedActionsParser {
         this.CONSUME(RParenTok);
         right = items;
       } else {
-        const t = this.LA(1);
-        const p = posOf(t);
-        this.CONSUME4(IdentTok);
-        let path = t.image;
-        while (isPunct(this.LA(1), "Dot") && isPunct(this.LA(2), "Identifier")) {
-          this.CONSUME(DotTok);
-          const seg = this.CONSUME5(IdentTok);
-          path += `.${seg.image}`;
+        const inner = this.subTyped<Expr>(this.concatExpr);
+        if (inner.kind !== "field") {
+          this.addParseError("elementOf 的右侧必须是字段或字面量元组", this.LA(1));
+          right = { kind: "field", path: "", nonNull: false, pos: start };
+        } else {
+          right = inner;
         }
-        right = { kind: "field", path, nonNull: false, pos: p };
       }
-      return { kind: op, left, right, pos: start } as unknown as CondExpr;
+      return { kind: "elementOf", left, right, pos: start };
     }
 
     /*
      * 比较符号。
      *
      * 必须按**实际 token 类型**消费 —— `==` 是 EqEq、`>=` 是 Gte……它们
-     * 都是独立的 tokenType，不能用 IdentTok 代替（那会报
-     * 「Expecting Identifier but found '=='」）。
+     * 都是独立的 tokenType，不能用 IdentTok 代替。
      */
     const opTok = this.LA(1);
     const op = compareOpOf(opTok.image);
     if (op) {
       const opTokenType = byName(opTok.tokenType.name);
       this.CONSUME(opTokenType as never);
-      const right = this.subTyped<CondOperand>(this.condOperand);
+      const right = this.subTyped<Expr>(this.concatExpr);
       return { kind: "compare", op, left, right, pos: start };
     }
 
-    /* 没有运算符：退化成「这个字段为真」—— 引擎不支持，报错更好 */
-    return { kind: "compare", op: "eq", left, right: { kind: "literal", value: true, pos: start }, pos: start };
-  });
-
-  /** 条件里的操作数：字面量或字段 */
-  private condOperand = this.RULE("condOperand", (): CondOperand => {
-    const tok = this.LA(1);
-    const p = posOf(tok);
-
-    if (isKw(tok, "null")) { this.CONSUME(IdentTok); return { kind: "literal", value: null, pos: p }; }
-    if (isKw(tok, "true")) { this.CONSUME2(IdentTok); return { kind: "literal", value: true, pos: p }; }
-    if (isKw(tok, "false")) { this.CONSUME3(IdentTok); return { kind: "literal", value: false, pos: p }; }
-
-    if (isPunct(tok, "StringLiteral")) {
-      this.CONSUME(StringLiteralTok);
-      return { kind: "literal", value: unescapeString(tok.image), pos: p };
-    }
-    if (isPunct(tok, "NumberLiteral")) {
-      this.CONSUME(NumberLiteralTok);
-      return { kind: "literal", value: Number(tok.image), pos: p };
-    }
-
     /*
-     * 函数 / helper 调用：`len(docs)` / `fmtDateTime(t)`
+     * 没有运算符：就是普通表达式。
      *
-     * 条件里的左操作数经常是调用结果（`len(docs) > 0`），必须支持。
+     * `if x`（裸字段当条件）在这里**不报错** —— 它是合法表达式，
+     * 是否 bool 由 checker 判。这样模板里 `${if ok}` 也能用。
      */
-    /*
-     * 函数 / helper 调用：`len(x)` / `kb.search(...)`
-     *
-     * 判据：标识符（可带点路径）之后紧跟 `(`。
-     *
-     * **不能只看 LA(2) 是 `.`** —— `input.businessType` 也是这个形状，
-     * 但它是字段路径，不是调用。必须向后扫到 `(` 才能确定。
-     */
-    if (this.looksLikeCall()) {
-      const call = this.subTyped<Expr>(this.callOrField);
-      return { kind: "call", expr: call, pos: p };
-    }
-
-    /* 字段路径 */
-    this.CONSUME4(IdentTok);
-    let path = tok.image;
-    while (isPunct(this.LA(1), "Dot") && isPunct(this.LA(2), "Identifier")) {
-      this.CONSUME(DotTok);
-      const seg = this.CONSUME5(IdentTok);
-      path += `.${seg.image}`;
-    }
-    let nonNull = false;
-    if (isPunct(this.LA(1), "Bang")) {
-      this.CONSUME(BangTok);
-      nonNull = true;
-    }
-    return { kind: "field", path, nonNull, pos: p };
+    return left;
   });
 
   /* ══════════════ 辅助 ══════════════ */
@@ -1098,48 +1064,6 @@ class FlowParser extends EmbeddedActionsParser {
       }
       return false;
     }
-  }
-
-  /**
-   * 判断「赋值右侧是条件还是值」。
-   *
-   * 不能只看第一个 token —— `a == b` 与 `a.b` 都以标识符开头。
-   * 所以要**向前扫**到语句边界，看有没有比较符 / elementOf / subsetOf。
-   *
-   * 扫描在遇到 `;` / `{` / `}` / EOF 时停止。这足以覆盖赋值右侧的形态；
-   * 括号内的比较（`f(x == y)`）不算——那不是条件表达式。
-   */
-  private startsCond(): boolean {
-    const first = this.LA(1);
-    if (isPunct(first, "Bang")) return true;
-    if (isKw(first, "true")) return true;
-    if (isKw(first, "false")) return true;
-
-    /* 逐 token 找比较符（括号深度为 0 时才算） */
-    let depth = 0;
-    for (let i = 1; i <= 32; i++) {
-      const tok = this.LA(i);
-      const name = tok.tokenType.name;
-      if (name === "EOF") return false;
-      if (name === "LParen") { depth++; continue; }
-      if (name === "RParen") { depth--; continue; }
-      if (depth > 0) continue;
-      if (
-        name === "Semicolon" || name === "LBrace" || name === "RBrace" ||
-        name === "Comma" || name === "Assign"
-      ) {
-        return false;
-      }
-      if (
-        name === "EqEq" || name === "BangEq" || name === "Gt" ||
-        name === "Gte" || name === "Lt" || name === "Lte" ||
-        name === "AndAnd" || name === "OrOr"
-      ) {
-        return true;
-      }
-      if (isKw(tok, "elementOf") || isKw(tok, "subsetOf")) return true;
-    }
-    return false;
   }
 
   /**

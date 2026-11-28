@@ -135,3 +135,41 @@ test("registerFunction：底层原语可绕过校验（内部用）", () => {
   });
   assert.equal(hasFunction("test.raw"), true);
 });
+
+/* ══════════════ isEmpty 算子的运行期语义 ══════════════ */
+
+/**
+ * 回归：`isEmpty` 曾经**恒返回 false**。
+ *
+ * 根因在 `evalLeaf`：它取 `operandOf(c)`，而 `isEmpty` 是 `arity:"none"`
+ * （无右操作数）→ operand 是 `undefined` → `accepts(undefined)` 恒 false
+ * → 条件永远不成立。所以 `if tags isEmpty` 无论数组空不空都走 else。
+ *
+ * 这类 bug 只能靠**运行期**测试发现 —— 编译期一切正常。
+ */
+import { evalCondition } from "../../schema/src/cond.ts";
+
+test("isEmpty：空数组为真", () => {
+  const c = { field: "tags", op: "isEmpty" } as never;
+  assert.equal(evalCondition(c, () => []), true);
+});
+
+test("isEmpty：有元素为假", () => {
+  const c = { field: "tags", op: "isEmpty" } as never;
+  assert.equal(evalCondition(c, () => ["a"]), false);
+});
+
+test("isEmpty：空串为真", () => {
+  const c = { field: "s", op: "isEmpty" } as never;
+  assert.equal(evalCondition(c, () => ""), true);
+});
+
+test("isEmpty：非空串为假", () => {
+  const c = { field: "s", op: "isEmpty" } as never;
+  assert.equal(evalCondition(c, () => "x"), false);
+});
+
+test("isEmpty：null 视为空", () => {
+  const c = { field: "s", op: "isEmpty" } as never;
+  assert.equal(evalCondition(c, () => null), true);
+});

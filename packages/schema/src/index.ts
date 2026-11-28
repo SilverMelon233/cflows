@@ -8,6 +8,7 @@ export * from "./field-type.js";
 export * from "./field-types.js";
 export * from "./field-path.js";
 export * from "./cond.js";
+export * from "./builtin-fns.js";
 export * from "./cond-check.js";
 export * from "./type-env.js";
 export * from "./node-kind.js";

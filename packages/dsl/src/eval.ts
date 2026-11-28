@@ -28,10 +28,10 @@
  * 于是「编译期 when」「运行期 when」「模板里的 if」三处不可能不一致。
  */
 
-import { evalCondition, type Cond, type Literal } from "@silvermelon233/cflows-schema";
+import { evalCondition, getBuiltinFn, type Cond, type Literal } from "@silvermelon233/cflows-schema";
 import { helperMap } from "@silvermelon233/cflows-helpers";
 import { parseExprCode } from "./parser.js";
-import type { CondExpr, CondOperand, Expr } from "./ast.js";
+import { isBoolExpr, isLiteralExpr, literalValueOf, type CondExpr, type Expr } from "./ast.js";
 
 /* ══════════════ 作用域 ══════════════ */
 
@@ -46,7 +46,7 @@ export type FieldReader = (path: string) => unknown;
 /** 求值一个值表达式（条件形态也支持，插值出 bool 是合法的）。 */
 export function evalValue(e: Expr | CondExpr, scope: EvalScope, read: FieldReader): unknown {
   if (e.kind === "bool") return e.value; /* 值与条件两种形态结果相同 */
-  if (isCondAst(e)) return evalCondAst(e, scope, read);
+  if (isBoolExpr(e)) return evalCondAst(e, scope, read);
 
   switch (e.kind) {
     case "string":
@@ -232,230 +232,126 @@ function evalConcat(
 
 /* ══════════════ 条件 ══════════════ */
 
-/** 条件 AST → `Cond` → 引擎的权威求值器。 */
-export function evalCondAst(c: CondExpr, scope: EvalScope, read: FieldReader): boolean {
-  return evalCondition(condAstToCond(c, scope, read), (path) => evalField(path, scope, read));
-}
-
 /**
- * 条件 AST → `Cond`。
+ * 求值一个**布尔表达式**（比较 / 逻辑 / 集合算子）。
  *
- * **规则逐条对齐 `lower.ts` 的 `compareCond` / `elementOfCond`**：
- * 那边是编译 `when`，这边是渲染模板 —— 两处必须同语义。
+ * ## 为什么不再翻译成 `Cond`
+ *
+ * 早先这里是「`CondExpr` → `Cond` → `evalCondition`」，因为引擎有权威的
+ * 条件求值器，想复用它。但那条路要求把操作数塞进 `Cond` 的
+ * `field` / `value` / `otherField` 三个槽位 —— 于是 `len(x) > 0` 这种
+ * **模板里完全正常**的写法根本表达不了，只能特判跳过。
+ *
+ * 现在直接对 `Expr` 求值：
+ *
+ *   比较    两边各自 evalValue，再按 op 比
+ *   集合    elementOf / isEmpty 直接按值判断
+ *   逻辑    and / or / not 短路
+ *
+ * 语义与 `engine/cond.ts` 的 `evalCondition` **逐条对齐**（见各分支注释），
+ * 但不再受存储形态的限制。`Cond` 只服务于「flow 的 if → 存储 → z3」。
  */
-function condAstToCond(c: CondExpr, scope: EvalScope, read: FieldReader): Cond {
+export function evalCondAst(c: CondExpr, scope: EvalScope, read: FieldReader): boolean {
   switch (c.kind) {
     case "bool":
-      /*
-       * `if true` / `if false`。
-       *
-       * Cond 没有「常量」形态，而模板里确实会出现常量分支（生成器出来的
-       * `{{#if true}}` 很常见）。用 `all: []` / `any: []` 表达恒真恒假：
-       * `every` 空数组是 true、`some` 空数组是 false —— 这是集合语义的
-       * 自然推论，不需要引入哨兵字段。
-       */
-      return c.value ? { all: [] } : { any: [] };
+      return c.value;
 
     case "not":
-      return { not: condAstToCond(c.inner, scope, read) };
+      return !truthy(evalValue(c.inner, scope, read));
 
     case "and":
-      return { all: c.items.map((x) => condAstToCond(x, scope, read)) };
+      /* 短路：与 evalCondition 的 `every` 一致 */
+      for (const x of c.items) {
+        if (!truthy(evalValue(x, scope, read))) return false;
+      }
+      return true;
 
     case "or":
-      return { any: c.items.map((x) => condAstToCond(x, scope, read)) };
+      for (const x of c.items) {
+        if (truthy(evalValue(x, scope, read))) return true;
+      }
+      return false;
 
     case "compare":
-      return compareCond(c, scope, read);
+      return evalCompare(c, scope, read);
 
-    case "elementOf":
-      return membershipCond(c.left, c.right, "elementOf", scope, read);
+    case "isEmpty": {
+      /*
+       * 与 `OPS.isEmpty.eval` 完全一致：
+       *   array  → 长度 0
+       *   str    → 空串
+       *   null   → 视为空（「没有内容」）
+       *   其他   → false
+       */
+      const v = evalValue(c.left, scope, read);
+      if (Array.isArray(v)) return v.length === 0;
+      if (typeof v === "string") return v.length === 0;
+      return v === null || v === undefined;
+    }
 
-    case "subsetOf":
-      return membershipCond(c.left, c.right, "subsetOf", scope, read);
+    case "elementOf": {
+      /* 与 `OPS.elementOf.eval` 一致：`x` 是否在某容器里 */
+      const x = evalValue(c.left, scope, read);
+      const right = c.right;
+      if (isTuple(right)) {
+        /* 字面量元组：逐个比（用严格相等，与 evalMembership 一致） */
+        return right.some((item) => evalValue(item, scope, read) === x);
+      }
+      const container = evalValue(right, scope, read);
+      if (!Array.isArray(container)) return false;
+      return container.some((e) => e === x);
+    }
   }
 }
 
 /**
- * 比较 —— 与 lower.ts 完全相同的四种组合。
+ * 把一个值当作**布尔**看。
  *
- * 唯一的差别：模板里的操作数允许函数调用（`len(xs) > 0`），
- * 那种情况先把两边求值成字面量再比。`lower.ts` 在节点 `when` 上禁止
- * 函数调用，是因为 `Cond.field` 只能是字段名 —— 而模板是**立即求值**的，
- * 没有这个限制。
+ * `&&` / `||` / `!` 的操作数可以是任意表达式 —— `profileBasic(x).hasCity`
+ * 是 `call`（投影出 bool），不是 `compare` 那种「条件节点」。
+ * 早先这里直接递归 `evalCondAst`，对 `call` 落进 default 返回 `undefined`，
+ * 于是 `!undefined === true`，`&&` 短路成 false。
+ *
+ * 只认 `true` 为真（与模板 `if` 的 `=== true` 一致），其余一律假。
  */
-function compareCond(
+function truthy(v: unknown): boolean {
+  return v === true;
+}
+
+/**
+ * 比较两个值。
+ *
+ * ## 语义要点（与引擎一致）
+ *
+ * `null` 只参与 `eq` / `ne`，其余一律 false —— 因为 `null > 0` 没有意义。
+ * 这比 JS 的隐式转换严格，避免 `"10" < "9"` 这类陷阱。
+ */
+function evalCompare(
   c: Extract<CondExpr, { kind: "compare" }>,
   scope: EvalScope,
   read: FieldReader,
-): Cond {
-  const l = c.left;
-  const r = c.right;
+): boolean {
+  const l = evalValue(c.left, scope, read);
+  const r = evalValue(c.right, scope, read);
 
-  /* 字段 vs 字面量 */
-  if (l.kind === "field" && r.kind === "literal") {
-    return {
-      field: l.path,
-      op: c.op,
-      value: r.value,
-      ...(l.nonNull ? { nonNull: true } : {}),
-    } as Cond;
-  }
+  const lNull = l === null || l === undefined;
+  const rNull = r === null || r === undefined;
 
-  /* 字面量 vs 字段 —— 反转比较方向 */
-  if (l.kind === "literal" && r.kind === "field") {
-    return {
-      field: r.path,
-      op: flipOp(c.op),
-      value: l.value,
-      ...(r.nonNull ? { nonNull: true } : {}),
-    } as Cond;
-  }
+  /* 判空：两种形态都按「有没有值」算 */
+  if (c.op === "eq") return lNull ? rNull : rNull ? false : l === r;
+  if (c.op === "ne") return lNull ? !rNull : rNull ? true : l !== r;
 
-  /* 字段 vs 字段 */
-  if (l.kind === "field" && r.kind === "field") {
-    return {
-      field: l.path,
-      op: c.op,
-      otherField: r.path,
-      ...(l.nonNull ? { nonNull: true } : {}),
-      ...(r.nonNull ? { otherNonNull: true } : {}),
-    } as Cond;
-  }
+  /* 有序比较：任一侧为空 → false（与 evalLeaf 一致） */
+  if (lNull || rNull) return false;
 
-  /*
-   * 至少一边是函数调用（或两侧都是字面量）—— **立即求值后做常量比较**。
-   *
-   * 这条路不能在 `lower.ts` 里走（那里没有运行期），但在模板渲染时是完全
-   * 正常的：`${if len(docs) > 0}` 就是要把 `len(docs)` 先算出来。
-   */
-  const leftVal = operandValue(l, scope, read);
-  const rightVal = operandValue(r, scope, read);
-  return literalCompareCond(leftVal, c.op, rightVal);
-}
-
-/** 两侧都是已知值的比较 —— 直接算出真假，包成常量条件。 */
-function literalCompareCond(l: unknown, op: string, r: unknown): Cond {
-  const pass = (() => {
-    switch (op) {
-      case "eq": return deepEqual(l, r);
-      case "ne": return !deepEqual(l, r);
-      /* 有序比较只认数值，null / 字符串一律 false（与算子定义一致） */
-      case "gt": return num(l) !== null && num(r) !== null && num(l)! > num(r)!;
-      case "gte": return num(l) !== null && num(r) !== null && num(l)! >= num(r)!;
-      case "lt": return num(l) !== null && num(r) !== null && num(l)! < num(r)!;
-      case "lte": return num(l) !== null && num(r) !== null && num(l)! <= num(r)!;
-      default: return false;
-    }
-  })();
-  return pass ? { all: [] } : { any: [] };
-}
-
-function num(v: unknown): number | null {
-  return typeof v === "number" && Number.isFinite(v) ? v : null;
-}
-
-/**
- * 相等比较 —— 与 z3 那套 / `evalLeaf` 的 `eq` 保持一致：
- *
- *   - 标量按值比（数字与字符串不混比）
- *   - 数组/对象之间**不判相等**（规则：容器之间一律视为不相等）
- */
-function deepEqual(a: unknown, b: unknown): boolean {
-  if (a === null || b === null) return a === b;
-  if (Array.isArray(a) || Array.isArray(b)) return false;
-  if (typeof a === "object" || typeof b === "object") return false;
-  return a === b;
-}
-
-/**
- * `x elementOf container` / `x subsetOf container`。
- *
- * 与 `lower.ts` 的 `elementOfCond` 相同的两种形态：
- *
- *   右侧是**字段**   → { field: 容器, op, values/otherField: 元素 }
- *   右侧是**元组**   → { field: 元素, op, values: 元组 }
- */
-function membershipCond(
-  left: CondOperand,
-  right: readonly Expr[] | { readonly kind: "field"; readonly path: string; readonly nonNull: boolean },
-  op: "elementOf" | "subsetOf",
-  scope: EvalScope,
-  read: FieldReader,
-): Cond {
-  /* ── 容器是字面量元组：field 放元素这一侧 ── */
-  if (Array.isArray(right)) {
-    const values = (right as readonly Expr[]).map((x) => toLiteral(evalValue(x, scope, read)));
-
-    if (left.kind === "field") {
-      return {
-        field: left.path,
-        op,
-        values,
-        ...(left.nonNull ? { nonNull: true } : {}),
-      } as unknown as Cond;
-    }
-
-    /*
-     * 元素本身是字面量 / 调用结果 → 两侧都是常量。
-     * `Cond` 的 `literal` 左操作数形态正好表达这个：
-     *   { literal: "a", op: elementOf, values: [...] }
-     */
-    return { literal: toLiteral(operandValue(left, scope, read)), op, values } as unknown as Cond;
-  }
-
-  /* ── 容器是字段 ── */
-  const container = (right as { readonly path: string }).path;
-
-  if (left.kind === "field") {
-    return {
-      field: container,
-      op,
-      otherField: left.path,
-      ...(left.nonNull ? { nonNull: true } : {}),
-    } as unknown as Cond;
-  }
-
-  /* 元素是字面量 / 调用结果：{ field: 容器, op, values: [元素] } */
-  return {
-    field: container,
-    op,
-    values: [toLiteral(operandValue(left, scope, read))],
-  } as unknown as Cond;
-}
-
-/** 比较符左右对调时算子要反转（与 lower.ts 的 flipOp 一致）。 */
-function flipOp(op: "eq" | "ne" | "gt" | "gte" | "lt" | "lte"): "eq" | "ne" | "gt" | "gte" | "lt" | "lte" {
-  switch (op) {
-    case "gt": return "lt";
-    case "gte": return "lte";
-    case "lt": return "gt";
-    case "lte": return "gte";
-    default: return op;
+  switch (c.op) {
+    case "gt": return (l as number) > (r as number);
+    case "gte": return (l as number) >= (r as number);
+    case "lt": return (l as number) < (r as number);
+    case "lte": return (l as number) <= (r as number);
   }
 }
 
-/* ══════════════ 操作数 ══════════════ */
-
-/** 把任意求值结果收窄成 `Cond` 能承载的 `Literal`。 */
-function toLiteral(v: unknown): Literal {
-  if (v === null || v === undefined) return null;
-  if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") return v;
-  /* 容器/对象不能进 Cond 的字面量位（编译期已拦）——退化成 null */
-  return null;
-}
-
-/** 操作数的值（字面量 / 字段 / 调用一律求值）。 */
-function operandValue(o: CondOperand, scope: EvalScope, read: FieldReader): unknown {
-  switch (o.kind) {
-    case "literal":
-      return o.value;
-    case "field":
-      return evalField(o.path, scope, read);
-    case "call":
-      return evalValue(o.expr, scope, read);
-  }
-}
 
 /** 字段名 → 值。局部变量优先，其次 world 字段。 */
 function evalField(path: string, scope: EvalScope, read: FieldReader): unknown {
@@ -488,19 +384,31 @@ function walkPath(v: unknown, rest: string): unknown {
 /**
  * 调用求值。
  *
- * 模板里的调用只能是 **helper**（纯值变换）。注册函数（`kb.search`）会产生
- * 节点，在模板里调它是写错了 —— checker 编译期已拦。
+ * 模板里的调用只能是 **helper**（纯值变换）或语言内建函数。注册函数
+ * （`kb.search`）会产生节点，在模板里调它是写错了 —— checker 已拦。
  *
  * 位置参数在 AST 里的名字是下标字符串（`"0"`、`"1"`），关键字参数是名字。
  * 模板里只会有位置参数，但排序比按数组顺序更稳妥。
  */
 function evalCall(e: Extract<Expr, { kind: "call" }>, scope: EvalScope, read: FieldReader): unknown {
-  const fn = helperMap()[e.fn];
-  if (!fn) return undefined;
-
   const args = [...e.args]
     .sort((a, b) => Number(a.name) - Number(b.name))
     .map((a) => evalValue(a.value, scope, read));
+
+  /* **内建函数**优先（`len` / `subsetOf`）—— 不走 helper 注册表 */
+  const builtin = getBuiltinFn(e.fn);
+  if (builtin) {
+    const out = builtin.eval(args);
+    if (e.project !== undefined) {
+      return out === null || out === undefined
+        ? undefined
+        : (out as Record<string, unknown>)[e.project];
+    }
+    return out;
+  }
+
+  const fn = helperMap()[e.fn];
+  if (!fn) return undefined;
 
   const out = fn(...args);
 
@@ -511,22 +419,6 @@ function evalCall(e: Extract<Expr, { kind: "call" }>, scope: EvalScope, read: Fi
   return out;
 }
 
-/* ══════════════ 判定 ══════════════ */
-
-function isCondAst(e: Expr | CondExpr): e is CondExpr {
-  switch (e.kind) {
-    case "compare":
-    case "elementOf":
-    case "subsetOf":
-    case "and":
-    case "or":
-    case "not":
-      return true;
-    default:
-      return false;
-  }
-}
-
 /** 解析 + 求值一段代码（给 `renderTemplate` 的 `evalExpr` 用）。 */
 export function evalCode(code: string, scope: EvalScope, read: FieldReader): unknown {
   const parsed = parseExprCode(code);
@@ -534,21 +426,25 @@ export function evalCode(code: string, scope: EvalScope, read: FieldReader): unk
   return evalValue(parsed.expr, scope, read);
 }
 
-/* ══════════════ 编译期：条件 AST → Cond（不变量求值） ══════════════ */
+/* ══════════════ 编译期：表达式 → Cond（静态视图） ══════════════ */
 
 /**
- * 把条件 AST 翻译成 `Cond`，**不追求值**（编译期用）。
+ * 把条件**表达式**翻译成 `Cond`，不追求值（编译期用）。
  *
- * 与 `condAstToCond` 的区别：
+ * ## 用途
  *
- *   运行期版  字段 → 读值；字面量 → 值；调用 → 求值
- *   编译期版  字段 → 保留字段名；调用 → 无法表达，返回 null
+ * 语义检查（`checkCond`）需要 `Cond` 这种扁平的「字段 + 算子 + 字面量」
+ * 视图才能逐条校验规则（可空守卫、enum 取值域、算子适用类型）。
  *
- * 返回 null 表示「这个条件翻译不成 `Cond`」——典型是 `len(xs) > 0`：
- * `Cond` 的 field 只能是字段名，装不下函数调用的结果。这类条件由
- * 类型检查覆盖（`len` 返回 int、`int > 0` 合法），不需要 Cond 语义检查。
+ * ## 与 `evalCondAst` 的区别
+ *
+ *   `evalCondAst`     运行期，**直接求值**，能处理任意表达式（`len(x) > 0`）
+ *   `condAstToStaticCond`  编译期，只做静态视图，**装不下**非字段操作数 → null
+ *
+ * 返回 null = 「这个条件没有 `Cond` 形态」。调用方据此**跳过**语义检查 ——
+ * 那类条件（函数调用、算术）的合法性由类型检查覆盖，不是这里的事。
  */
-export function condAstToStaticCond(c: CondExpr): Cond | null {
+export function condAstToStaticCond(c: Expr): Cond | null {
   switch (c.kind) {
     case "bool":
       return c.value ? { all: [] } : { any: [] };
@@ -572,20 +468,20 @@ export function condAstToStaticCond(c: CondExpr): Cond | null {
       const r = c.right;
 
       /* 字段 vs 字面量 */
-      if (l.kind === "field" && r.kind === "literal") {
+      if (l.kind === "field" && isLiteralExpr(r)) {
         return {
           field: l.path,
           op: c.op,
-          value: r.value,
+          value: literalValueOf(r) as Literal,
           ...(l.nonNull ? { nonNull: true } : {}),
         } as Cond;
       }
       /* 字面量 vs 字段 */
-      if (l.kind === "literal" && r.kind === "field") {
+      if (isLiteralExpr(l) && r.kind === "field") {
         return {
           field: r.path,
           op: flipOp(c.op),
-          value: l.value,
+          value: literalValueOf(l) as Literal,
           ...(r.nonNull ? { nonNull: true } : {}),
         } as Cond;
       }
@@ -599,18 +495,27 @@ export function condAstToStaticCond(c: CondExpr): Cond | null {
           ...(r.nonNull ? { otherNonNull: true } : {}),
         } as Cond;
       }
-      /* 含函数调用 —— Cond 装不下 */
+      /* 含函数调用 / 算术 —— Cond 装不下 */
       return null;
     }
 
-    case "elementOf":
-    case "subsetOf": {
+    case "isEmpty": {
+      /* 左操作数只能是字段（字面量判空没有意义） */
+      if (c.left.kind !== "field") return null;
+      return {
+        field: c.left.path,
+        op: "isEmpty",
+        ...(c.left.nonNull ? { nonNull: true } : {}),
+      } as unknown as Cond;
+    }
+
+    case "elementOf": {
       const op = c.kind;
       const right = c.right;
 
       /* 容器是字面量元组 */
-      if (Array.isArray(right)) {
-        const raw = (right as readonly Expr[]).map(staticLiteralOf);
+      if (isTuple(right)) {
+        const raw = right.map((e) => (isLiteralExpr(e) ? literalValueOf(e) : undefined));
         if (raw.some((v) => v === undefined)) return null;
         const values = raw as (string | number | boolean | null)[];
         if (c.left.kind === "field") {
@@ -625,7 +530,7 @@ export function condAstToStaticCond(c: CondExpr): Cond | null {
       }
 
       /* 容器是字段 */
-      const container = (right as { readonly path: string }).path;
+      const container = right.path;
       if (c.left.kind === "field") {
         return {
           field: container,
@@ -634,17 +539,36 @@ export function condAstToStaticCond(c: CondExpr): Cond | null {
           ...(c.left.nonNull ? { nonNull: true } : {}),
         } as unknown as Cond;
       }
-      if (c.left.kind === "literal") {
-        return { field: container, op, values: [c.left.value] } as unknown as Cond;
+      if (isLiteralExpr(c.left)) {
+        return { field: container, op, values: [literalValueOf(c.left) as Literal] } as unknown as Cond;
       }
       return null;
     }
+
+    default:
+      /* 值表达式不是条件 */
+      return null;
   }
 }
 
-/** 编译期能确定的字面量；含字段/调用时返回 null。 */
-function staticLiteralOf(e: Expr): string | number | boolean | null | undefined {
-  if (e.kind === "string" || e.kind === "number" || e.kind === "bool") return e.value;
-  if (e.kind === "null") return null;
-  return undefined;
+/**
+ * `elementOf` 的右侧是元组还是字段。
+ *
+ * 不能直接用 `Array.isArray` —— 右侧类型是 `readonly Expr[] | FieldRef`，
+ * 而 `Array.isArray` 的类型守卫只收窄 `any[]`，对 `readonly T[]` 不收窄。
+ */
+function isTuple(r: readonly Expr[] | { readonly path: string }): r is readonly Expr[] {
+  return Array.isArray(r);
+}
+
+/** 比较符左右对调时算子要反转（与 lower.ts 的 flipOp 一致）。 */
+function flipOp(op: "eq" | "ne" | "gt" | "gte" | "lt" | "lte"): "eq" | "ne" | "gt" | "gte" | "lt" | "lte" {
+  switch (op) {
+    case "eq": return "eq";
+    case "ne": return "ne";
+    case "gt": return "lt";
+    case "gte": return "lte";
+    case "lt": return "gt";
+    case "lte": return "gte";
+  }
 }

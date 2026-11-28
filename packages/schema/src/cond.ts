@@ -50,6 +50,23 @@ export interface TermEncoder {
    */
   readonly isInteger: boolean;
   readonly member?: (v: Literal) => unknown;
+  /**
+   * 取「容器为空」的 SMT 布尔量（仅 set codec 存在）。
+   *
+   * ## 为什么需要它
+   *
+   * array 在 z3 里是 set codec（一组成员布尔），**没有「长度」概念**，
+   * 也无法从成员推导「是否为空」—— 成员集可能只枚举了条件里出现过的值。
+   *
+   * 所以 `isEmpty` 用一个**独立的自由布尔**表示，并在成员创建时建立约束：
+   *
+   *     成员在 → 非空         ¬empty ∨ ¬member(m)
+   *
+   * 这个约束是**可靠的**：
+   *   - 互斥：`isEmpty ∧ member(x)` 不可满足 ✓
+   *   - 穷尽：`isEmpty ∨ member(x)` 不是重言式（x 可能有别的元素）→ 保守 ✓
+   */
+  readonly empty?: () => unknown;
 }
 
 export interface OpDef {
@@ -126,7 +143,6 @@ export const OPS = {
      *     根本无法编码「值相等」
      *
      * 与其给出不可靠的结果，不如编译期直接拒。需要判断数组内容时，
-     * 用 `subsetOf`（仅标量元素）或写一个 function 自己算。
      *
      * ## 跨字段只允许数值
      *
@@ -269,14 +285,11 @@ export const OPS = {
    * ## field 的含义（Cond 的 field 只能是字段名）
    *
    *   elementOf    field = **容器**，operand = 要找的元素
-   *   subsetOf     field = **子集**，operand = 允许的取值集合
    *
    * 表面语法是数学写法（元素在左），lower 时反过来填 field：
    *
    *   "a"  elementOf tags      →  {field:"tags", op:"elementOf", value:"a"}
    *   x    elementOf tags      →  {field:"tags", op:"elementOf", otherField:"x"}
-   *   tags subsetOf (1,2,3)    →  {field:"tags", op:"subsetOf",  values:[1,2,3]}
-   *   tags subsetOf allowed    →  {field:"tags", op:"subsetOf",  otherField:"allowed"}
    *
    * ## 只支持**标量**元素
    *
@@ -349,24 +362,47 @@ export const OPS = {
   },
 
   /**
-   * `x subsetOf allowed` —— x 的每个元素都在 allowed 里。
+   * `x isEmpty` —— 容器为空（数组长度 0 / 字符串空串）。
    *
-   *   tags subsetOf (1, 2, 3)     tags: array<int>，每个元素 ∈ {1,2,3}
-   *   tags subsetOf allowedTags   每个元素都在 allowedTags 里
+   * ## 为什么需要独立算子
    *
-   * 同样只支持标量元素。字面量形态的 z3 编码见 encodeCond（用 set codec
-   * 的成员蕴含，方向保守）。
+   * 判空有三种写法，只有这个能进 z3 证明：
+   *
+   *   `n = len(x); if n > 0`     可行，但要多一步赋值
+   *   `x isEmpty`                可编码 —— 本算子
+   *
+   * ## z3 编码
+   *
+   * array 在 z3 里是 **set codec**（一组成员布尔）。「空」= 所有成员都为 false：
+   *
+   *     isEmpty(x)  ≡  ¬Or(member(x, m) for m in 已知成员)
+   *
+   * str 的 codec 是「字面量下标」，「空串」是其中一个具体下标（`""` 的槽），
+   * 所以直接 `term == idx("")` 即可。
+   *
+   * ## 只支持 array / str
+   *
+   * object 的字段在编译期固定，不存在「空对象」这种运行期状态；
+   * 数值/布尔没有「空」的概念。
    */
-  subsetOf: {
-    arity: "values",
-    fieldKinds: ["array"],
-    accepts: anyLiteral,
-    eval: (v, o) => {
-      if (!Array.isArray(v)) return false;
-      const list = o as readonly Literal[];
-      return v.every((e) => list.includes(e));
+  isEmpty: {
+    arity: "none",
+    fieldKinds: ["array", "str"],
+    accepts: () => true,
+    eval: (v) => {
+      if (Array.isArray(v)) return v.length === 0;
+      if (typeof v === "string") return v.length === 0;
+      /* null / undefined 视为空（「没有内容」） */
+      return v === null || v === undefined;
     },
-    encode: () => null,
+    encode: ({ term }, enc) => {
+      /*
+       * str：空串在 codec 里是**一个具体取值**（lits 里的 "" 槽）→ 直接比较。
+       */
+      if (enc.empty) return enc.empty();
+      const emptyStr = enc.literal(term, "");
+      return emptyStr;
+    },
   },
 
 } as const satisfies Record<string, OpDef>;
@@ -436,6 +472,9 @@ export type OtherFieldOperand = { readonly otherField: string; readonly otherNon
 
 type LeafOperand<K extends OpName> = (typeof OPS)[K]["arity"] extends "values"
   ? { readonly op: K; readonly values: readonly Literal[] }
+  : (typeof OPS)[K]["arity"] extends "none"
+  ? /* 无右操作数（`isEmpty`）：只有 op + 可选的非空断言（在 LeafCond 上） */
+    { readonly op: K }
   :
       | { readonly op: K; readonly value: Literal }
       /**
@@ -583,16 +622,11 @@ export function evalCondition(c: Cond, read: (field: string) => unknown): boolea
      * ## 集合算子：右侧是**容器**，不是同位的值
      *
      *   x elementOf container   → container 里任一元素 == x
-     *   x subsetOf  container   → x 的每个元素都在 container 里
      *
-     * 两者都不能套用 evalLeaf（它把右值当单值比较）。
+     * 不能套用 evalLeaf（它把右值当单值比较）。
+     * `subsetOf` 已降级为内建函数（见 builtin-fns）。
      */
     if (c.op === "elementOf") return evalMembership(v, o);
-    if (c.op === "subsetOf") {
-      if (!Array.isArray(v) || !Array.isArray(o)) return false;
-      const allowed = new Set((o as unknown[]).map((x) => JSON.stringify(x)));
-      return v.every((e) => allowed.has(JSON.stringify(e)));
-    }
 
     if (!isLiteral(v) && !isArrayValue(v)) return false;
     if (!isLiteral(o) && !isArrayValue(o)) return false;
@@ -669,6 +703,17 @@ function evalLeaf(
    */
 
   /*
+   * **一元算子**（`arity: "none"`，目前只有 `isEmpty`）没有右操作数。
+   *
+   * 它不能走下面的 `accepts` 校验 —— 那里会拿到 `operand === undefined`，
+   * 而 `accepts(undefined)` 恒 false，导致条件永远判假（实测踩过：
+   * `input.tags isEmpty` 无论数组空不空都走 else）。
+   *
+   * 直接调用 `eval`，右值传 `null`（算子不读它）。
+   */
+  if (def.arity === "none") return def.eval(v, null);
+
+  /*
    * `on: "set"` 的算子要求 v 是数组；其余算子要求 v 是标量。
    *
    * 但 `elementOf` 是**双向**的（容器形态 v 是数组、元素形态 v 是标量），
@@ -692,6 +737,22 @@ function buildCondSchema(): z.ZodType<Cond> {
 
   const leaf = OP_NAMES.map((name) => {
     const def = OPS[name];
+
+    /*
+     * `arity: "none"`（目前只有 `isEmpty`）**没有右操作数** ——
+     * 形如 `{ field: "tags", op: "isEmpty" }`。
+     *
+     * 它不能套用下面的 `value/otherField` 形状：那个 refine 要求二者
+     * 至少有一个，而无右值的算子永远满足不了它（会把合法条件判成非法）。
+     */
+    if (def.arity === "none") {
+      return z.object({
+        field: z.string(),
+        op: z.literal(name),
+        nonNull: z.boolean().optional(),
+      });
+    }
+
     const shape =
       def.arity === "values"
         ? { field: z.string(), op: z.literal(name), values: z.array(LiteralSchema) }

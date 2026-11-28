@@ -72,6 +72,20 @@ export interface MaterializeContext {
   };
 
   /**
+   * 把**表达式 AST** 编译成求值函数。
+   *
+   * ## 为什么是注入
+   *
+   * AST 求值器（`evalValue`）在 **dsl 包**。engine 不能依赖 dsl
+   * （dsl → engine，反向会成环）。所以由调用方把编译器传进来。
+   *
+   * 不传时：`expr` 赋值会被报错（没有求值能力）。
+   */
+  readonly compileExpr?: (
+    ast: unknown,
+  ) => (read: (field: string) => unknown) => unknown;
+
+  /**
    * 查函数声明（编译期推导 `function` 节点的输出类型）。
    *
    * 不传时退化用**全局注册表**（`getFunction`）—— 那是常见用法。
@@ -739,7 +753,45 @@ function materializeNode(
         literal[target] = literalValue;
       }
 
-      if (Object.keys(from).length === 0 && Object.keys(literal).length === 0) {
+      /*
+       * ── 表达式赋值：`n = len(docs)` ──
+       *
+       * `expr` 的每个值是 AST，交给调用方注入的编译器转成求值函数。
+       * 目标类型同样必须存在（与 assign 一样的规则）。
+       */
+      const evalExpr: Record<string, (r: (f: string) => unknown) => unknown> = {};
+      for (const [target, ast] of Object.entries(n.expr ?? {})) {
+        const targetType = resolveInTable(typeTable, target);
+        if (!targetType) {
+          issues.push(
+            `节点 ${n.id}（assign）的表达式目标 ${target} 没有类型 ——` +
+              ` assign 不声明类型，目标必须是别的节点产出或场景响应字段`,
+          );
+          continue;
+        }
+        outs[target] = toZod(targetType);
+        if (!ctx.compileExpr) {
+          issues.push(
+            `节点 ${n.id}（assign）有表达式赋值，但调用方没有提供 compileExpr ——` +
+              ` 无法把 AST 编译成求值函数（materialize 时必须传 \`compileExpr\`）`,
+          );
+          continue;
+        }
+        const fn = ctx.compileExpr(ast);
+        evalExpr[target] = fn;
+
+        /* 表达式引用的字段进 reads（节点要订阅它们） */
+        for (const f of exprFieldsOf(ast)) {
+          const t = resolveInTable(typeTable, f);
+          if (t) reads[f] = t;
+        }
+      }
+
+      if (
+        Object.keys(from).length === 0 &&
+        Object.keys(literal).length === 0 &&
+        Object.keys(evalExpr).length === 0
+      ) {
         return null;
       }
 
@@ -765,6 +817,7 @@ function materializeNode(
         outputs: outs,
         from,
         literal,
+        ...(Object.keys(evalExpr).length > 0 ? { evalExpr } : {}),
         ...(when ? { when } : {}),
       };
     }
@@ -921,4 +974,25 @@ function longestKnownPrefix(
  */
 function defaultResolveFunction(name: string): { readonly outputs: Readonly<Record<string, unknown>> } | undefined {
   return lookupFunction(name);
+}
+
+/**
+ * 递归找出表达式 AST 里引用的字段路径。
+ *
+ * `n = len(docs)` 的 AST 里 `docs` 是字段引用 —— 节点必须订阅它，
+ * 否则运行期读到 undefined。
+ */
+function exprFieldsOf(ast: unknown): string[] {
+  const out = new Set<string>();
+  const walk = (node: unknown): void => {
+    if (!node || typeof node !== "object") return;
+    const o = node as Record<string, unknown>;
+    if (o["kind"] === "field" && typeof o["path"] === "string") out.add(o["path"]);
+    for (const v of Object.values(o)) {
+      if (Array.isArray(v)) for (const x of v) walk(x);
+      else if (v && typeof v === "object") walk(v);
+    }
+  };
+  walk(ast);
+  return [...out];
 }

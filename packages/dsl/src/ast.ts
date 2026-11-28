@@ -75,7 +75,14 @@ export type Expr =
   | ConcatExpr
   | IndexExpr
   | SliceExpr
-  | AttrExpr;
+  | AttrExpr
+  /* 布尔表达式（比较 / 逻辑 / 集合）—— 见下方 `CondExpr` 说明 */
+  | CompareExpr
+  | ElementOfExpr
+  | IsEmptyExpr
+  | AndExpr
+  | OrExpr
+  | NotExpr;
 
 /**
  * 算术运算：`a + b`、`a - b`、`a * b`、`a / b`、`a ** b`。
@@ -244,116 +251,142 @@ export interface TemplateExpr extends Node {
   readonly format: readonly { readonly name: string; readonly value: Expr; readonly pos: Pos }[];
 }
 
-/* ══════════════ 条件 ══════════════ */
+/* ══════════════ 条件（布尔表达式） ══════════════ */
 
 /**
- * 条件表达式 —— 与 `Expr` 分开，因为它只能由比较/逻辑构成。
+ * ## 为什么条件不再是独立的一棵树
  *
- * 关键：**比较的左右两侧都可以是字段引用或字面量**。
- * 这与引擎的 `Cond` 不同（后者右值只能是字面量或单个 otherField）——
- * lower 时把「字段 vs 字面量」映射成 `value`，把「字段 vs 字段」映射成
- * `otherField`。
+ * 早先 `CondExpr` 是一套**平行的 AST**，操作数是 `CondOperand`（字面量 /
+ * 字段 / 调用），与 `Expr` 完全不共享。这带来两个问题：
+ *
+ *   ① 模板里的 `${if ...}` 被迫复用 flow 的条件语法 → 通用表达式用不了
+ *      （`${if a + b > 5}` 解析失败）
+ *   ② checker / lower 各有一份 `isCondExpr`，且都漏了 `isEmpty` →
+ *      `ok = x isEmpty` 能过检查、却在 lower 崩
+ *
+ * 现在条件就是 `Expr` 的一部分：**比较和逻辑都是普通表达式节点**，
+ * 操作数也是普通 `Expr`。这样：
+ *
+ *   - 模板条件天然是通用表达式（不需要第二套语法）
+ *   - `output.ok = x isEmpty` 合法（它就是个布尔值）
+ *   - 只有 `IfStmt.cond` 用 `CondExpr` 这个**受限别名**，语义是
+ *     「必须是 bool 的表达式且能落进 `Cond`（存储形态）」
+ *
+ * ## `CondExpr` 是什么
+ *
+ * 它不是另一棵树，只是「`Expr` 里可以当条件的那些」。`lower` 负责把它
+ * 翻译成 schema 的 `Cond`（存储形态）。**`Cond` 只存在于 lower 之后**。
  */
+export type CondExpr =
+  | CompareExpr
+  | ElementOfExpr
+  | IsEmptyExpr
+  | AndExpr
+  | OrExpr
+  | NotExpr
+  | BoolLit;
+
+/** `a == b` / `a > b` / `a != null`。两侧都是普通表达式。 */
+export interface CompareExpr extends Node {
+  readonly kind: "compare";
+  readonly op: "eq" | "ne" | "gt" | "gte" | "lt" | "lte";
+  readonly left: Expr;
+  readonly right: Expr;
+}
+
 /**
  * `x elementOf container` —— x 是容器的一个元素。
  *
- * 表面语法是数学写法（元素在左）；lower 时把容器填进 Cond 的 field。
+ * 表面语法是数学写法（元素在左）；lower 时把容器填进 `Cond` 的 field。
  * 右侧可以是字面量元组 `("a","b")`，也可以是容器字段。
  */
 export interface ElementOfExpr extends Node {
   readonly kind: "elementOf";
-  readonly left: CondOperand;
+  readonly left: Expr;
   readonly right: readonly Expr[] | FieldRef;
 }
 
 /**
- * `x subsetOf allowed` —— x 的每个元素都在 allowed 里。
+ * `x isEmpty` —— 容器为空（数组长度 0 / 字符串空串）。
  *
- * 只支持标量元素的数组（嵌套数组/对象之间不判相等）。
- */
-export interface SubsetOfExpr extends Node {
-  readonly kind: "subsetOf";
-  readonly left: CondOperand;
-  readonly right: readonly Expr[] | FieldRef;
-}
-
-export type CondExpr =
-  | CompareExpr
-  | ElementOfExpr
-  | SubsetOfExpr
-  | AndExpr
-  | OrExpr
-  | NotExpr
-  | BoolLitExpr;
-
-/** `a == b` / `a > b` / `a != null` */
-export interface CompareExpr extends Node {
-  readonly kind: "compare";
-  readonly op: "eq" | "ne" | "gt" | "gte" | "lt" | "lte";
-  readonly left: CondOperand;
-  readonly right: CondOperand;
-}
-
-/** `x in ("a","b")` / `x in container` */
-export interface InExpr extends Node {
-  readonly kind: "in";
-  readonly left: CondOperand;
-  /** 字面量元组，或容器字段。 */
-  readonly right: readonly Expr[] | FieldRef;
-}
-
-/**
- * `tags contains "a"`。
+ * **一元算子**（`arity: "none"`）：没有右操作数。
  *
- * 只有这一个集合算子 —— `containsAll/Any/None` 都能用 `&&` / `||` / `!`
- * 表达且编码等价，不单独提供。
+ * 它现在是普通布尔表达式：既能进 `if`，也能赋给字段
+ * （`ok = x isEmpty`）—— 后者 lower 成 `assign` + `expr`。
  */
-export interface ContainsExpr extends Node {
-  readonly kind: "contains";
-  readonly container: CondOperand;
-  readonly item: Expr;
+export interface IsEmptyExpr extends Node {
+  readonly kind: "isEmpty";
+  readonly left: Expr;
 }
 
 export interface AndExpr extends Node {
   readonly kind: "and";
-  readonly items: readonly CondExpr[];
+  readonly items: readonly Expr[];
 }
 
 export interface OrExpr extends Node {
   readonly kind: "or";
-  readonly items: readonly CondExpr[];
+  readonly items: readonly Expr[];
 }
 
 export interface NotExpr extends Node {
   readonly kind: "not";
-  readonly inner: CondExpr;
+  readonly inner: Expr;
 }
 
-/** 条件位置上的裸值是错误，但 `true` / `false` 字面量可以（常量分支）。 */
-export interface BoolLitExpr extends Node {
-  readonly kind: "bool";
-  readonly value: boolean;
+/* ══════════════ 表达式判定工具 ══════════════ */
+
+/**
+ * 字面量表达式 —— `"x"` / `1` / `true` / `null`。
+ *
+ * ## 为什么需要这个类型
+ *
+ * 条件从「独立 AST（`CondOperand` 的 `literal` 形态）」改成「普通 `Expr`」
+ * 之后，判断「这个操作数是不是字面量」不能再靠 `kind === "literal"`，
+ * 而要认这四个节点。所有需要这个判定的地方（checker / eval / lower /
+ * cond-encodable）都**必须**用这里的工具，否则四处各写一份，迟早不一致
+ * —— 那正是这次重构要消灭的问题。
+ */
+export type LiteralExpr = StringLit | NumberLit | BoolLit | NullLit;
+
+/** 是不是字面量表达式。 */
+export function isLiteralExpr(e: Expr): e is LiteralExpr {
+  return e.kind === "string" || e.kind === "number" || e.kind === "bool" || e.kind === "null";
+}
+
+/** 取字面量的值；不是字面量返回 `undefined`（注意 `null` 字面量返回 `null`）。 */
+export function literalValueOf(e: Expr): string | number | boolean | null | undefined {
+  if (e.kind === "string" || e.kind === "number" || e.kind === "bool") return e.value;
+  if (e.kind === "null") return null;
+  return undefined;
+}
+
+/** 是不是字段引用。 */
+export function isFieldRef(e: Expr): e is FieldRef {
+  return e.kind === "field";
 }
 
 /**
- * 条件里的操作数：字面量或字段引用。
+ * 是不是**布尔表达式**（能当条件用的那些）。
  *
- * `nonNull` 由 `!` 后缀置位（`a! > 0`）。
+ * 注意 `true` / `false` 字面量也算 —— 常量分支是合法的。
  */
-/**
- * 条件里的操作数。
- *
- * 除了字面量与字段，还允许**函数/helper 调用**：
- *
- *     len(docs) > 0
- *     fmtDateTime(t) == "2026-01-01"
- *
- * 调用结果是值，参与比较的方式与字段相同。
- */
-export type CondOperand =
-  | { readonly kind: "literal"; readonly value: string | number | boolean | null; readonly pos: Pos }
-  | { readonly kind: "field"; readonly path: string; readonly nonNull: boolean; readonly pos: Pos }
-  | { readonly kind: "call"; readonly expr: Expr; readonly pos: Pos };
+export function isBoolExpr(e: Expr): e is CondExpr {
+  return (
+    e.kind === "compare" ||
+    e.kind === "elementOf" ||
+    e.kind === "isEmpty" ||
+    e.kind === "and" ||
+    e.kind === "or" ||
+    e.kind === "not" ||
+    e.kind === "bool"
+  );
+}
+
+/** 变量的 `!` 后缀（非空断言）—— 只有字段引用有。 */
+export function nonNullOf(e: Expr): boolean {
+  return e.kind === "field" ? e.nonNull : false;
+}
 
 /* ══════════════ 语句 ══════════════ */
 

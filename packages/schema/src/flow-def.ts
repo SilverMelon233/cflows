@@ -271,6 +271,25 @@ export const StoredNodeSchema = z.discriminatedUnion("kind", [
      * 字符串要给字面量时用 `{ literal: "..." }`。
      */
     assign: z.record(z.string(), z.union([JsonValueSchema, z.object({ literal: JsonValueSchema })])),
+
+    /**
+     * **表达式赋值**：`n = len(docs)` / `ok = xs subsetOf ("a","b")`。
+     *
+     * ## 与 `assign` 的分工
+     *
+     *   `assign`  值是**字段引用或字面量**（纯搬运，运行期直接读/拷）
+     *   `expr`    值是**表达式 AST**（要运行期求值：算术、拼接、内建函数）
+     *
+     * 为什么不用 `assign` 装 AST：那个字段的语义是「值就是它」，混进
+     * AST 后 schema 校验会把 `{kind:"call"}` 当成普通 JSON 对象 ——
+     * 与「字面量对象」无法区分。
+     *
+     * ## 目标类型
+     *
+     * 与 `assign` 一样，目标字段必须**已有类型**（由生产者或契约定义），
+     * 表达式的推导类型要与它一致 —— 那是 `collectFieldTypes` 的事。
+     */
+    expr: z.record(z.string(), z.unknown()).nullish(),
   }),
 
   /* ── fail：被触发即让整条 flow 失败 ── */

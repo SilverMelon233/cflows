@@ -203,7 +203,7 @@ export function checkCond(
     if (leaf.otherField) {
       const ot = resolve(leaf.otherField);
 
-      if ((leaf.op === "elementOf" || leaf.op === "subsetOf") && t && ot) {
+      if (leaf.op === "elementOf" && t && ot) {
         const elem = t.kind === "array" ? t.items : null;
         if (!elem) {
           /* ① 已报 operator-wrong-type，不重复 */
@@ -274,11 +274,7 @@ function isScalarKind(kind: string): boolean {
 function expectedLiteralType(op: OpName, fieldType: FieldType): FieldType | null {
   if (op === "elementOf") {
     return fieldType.kind === "array" ? fieldType.items : fieldType;
-  }
-  if (op === "subsetOf") {
-    return fieldType.kind === "array" ? fieldType.items : null;
-  }
-  return null;
+  }  return null;
 }
 
 /** 一个字面量能否作为该类型的值。 */
