@@ -158,7 +158,7 @@ if (outcome.isOk()) {
 
 | | 算子 | 内建函数 | function | helper |
 |---|---|---|---|---|
-| 例子 | `x > 0`、`xs elementOf ys`、`xs isEmpty` | `len(x)`、`subsetOf(xs, ys)` | `kb.search(query=q)` | `${fmtDate(t)}` |
+| 例子 | `x > 0`、`xs elementOf ys`、`xs isEmpty` | `len(x)`、`formatTime(t, "YYYY-MM-DD")` | `kb.search(query=q)` | `${profileBasic(p)}` |
 | 用在哪 | **只能**在 `if` 条件 | 值位置 / 模板 | `.flow` 语句 | 仅模板 |
 | 有 z3 编码 | ✅ | ❌ | — | ❌ |
 | 产生节点 | 否（进 `when`） | 否（一次求值） | 是（进 DAG） | 否 |
@@ -167,6 +167,27 @@ if (outcome.isOk()) {
 
 **算子 = 有 z3 编码的函数。** 没有编码的（`len` / `subsetOf`）是内建函数：
 结果赋给字段后再判断，就重新变得可编码了。
+
+### 内建函数（10 个，无需注册）
+
+```
+len  subsetOf  trim  join  oneline  last
+now  parseTime  formatTime  weekday
+```
+
+时间统一用 **Unix 毫秒时间戳**：`now()` 取当前，`parseTime(s, tz)` 把
+字符串转成时间戳，`formatTime(ts, fmt, tz, locale)` 按自定义模板渲染。
+
+```text
+t = now();
+output.stamp = formatTime(t, "YYYY-MM-DD HH:mm:ss dddd", "Asia/Shanghai");
+# → "2026-05-01 10:00:00 星期五"
+```
+
+占位符：`YYYY YY MM M DD D HH H mm m ss s dddd dd MMMM MMM A`，
+其余字符原样输出（所以 `"YYYY年M月D日"` 直接可用）。
+
+`now()` **不要求纯** —— 每次调用返回不同毫秒是预期行为。
 
 ```text
 ok = subsetOf(tags, ["a","b"]);   # 内建函数，值位置

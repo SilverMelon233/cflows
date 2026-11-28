@@ -44,16 +44,25 @@ export interface BuiltinFn {
   /**
    * 返回类型。
    *
-   * 必须**静态可知** —— 内建函数不参与类型变量推导（那是 TypeEnv 的事）。
-   * `len`/`subsetOf` 都返回确定的 int/bool，够用。
+   * 多数内建返回**固定类型**（`len` → int、`subsetOf` → bool）。
+   * 少数依赖实参（`last(xs)` → `xs` 的元素类型），用函数形式声明。
+   *
+   * 不提供时为函数 → 类型推不出，调用方按「未知」处理（不误报）。
    */
-  readonly ret: FieldType;
+  readonly ret: FieldType | ((argTypes: readonly FieldType[]) => FieldType | null);
   /**
    * 检查实参类型是否合法；返回 null 表示通过，否则是错误说明。
    */
   readonly checkArgs: (argTypes: readonly FieldType[]) => string | null;
   /**
-   * 运行期求值。**必须纯**（无副作用、不抛异常）。
+   * 运行期求值。
+   *
+   * 不要求纯 —— `now()` 每次返回不同值是**预期行为**，同一次 dispatch
+   * 内多处调用得到毫秒级差异也没关系。
+   *
+   * 只要求：**不抛异常**（坏输入返回兜底值，如 `""` / `0` / `false`），
+   * 因为内建函数在模板渲染与表达式求值里被大量直接调用，
+   * 抛异常会把整条 flow 打断在一个无法预期的位置。
    */
   readonly eval: (args: readonly unknown[]) => unknown;
 }
@@ -81,6 +90,140 @@ function kindName(t: FieldType | undefined): string {
     default:
       return t.kind;
   }
+}
+
+/* ══════════════ 时间工具 ══════════════ */
+
+/**
+ * 把实参归一成**毫秒时间戳**。
+ *
+ * 接受三种输入，覆盖 flow 里实际会出现的时间形态：
+ *
+ *   number            直接当毫秒时间戳
+ *   "1714521600000"   纯数字字符串 → 当毫秒
+ *   "2026-05-01 10:00:00"  无时区 → 按 `tz` 解释
+ *   "2026-05-01T10:00:00+08:00"  带时区 → 按它自己的
+ *
+ * 解析失败返回 null（调用方给兜底值，不抛异常）。
+ */
+function toMillis(v: unknown, tz: string): number | null {
+  if (typeof v === "number") return Number.isFinite(v) ? v : null;
+
+  if (typeof v !== "string") return null;
+  const s = v.trim();
+  if (s === "") return null;
+
+  /* 纯数字字符串 → 毫秒时间戳 */
+  if (/^-?\d+$/.test(s)) {
+    const n = Number(s);
+    return Number.isFinite(n) ? n : null;
+  }
+
+  /*
+   * `2026-05-01 10:00:00` 这种**无时区**写法：按 tz 解释。
+   *
+   * 做法是把它当 UTC 解析得到「假时间戳」，再减去 tz 相对 UTC 的偏移。
+   * 偏移用 Intl 算出（见 offsetMinutesOf），不依赖宿主时区。
+   */
+  const naive = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2}))?)?$/.exec(s);
+  if (naive) {
+    const [, y, mo, d, h, mi, sec] = naive;
+    const asUtc = Date.UTC(
+      Number(y), Number(mo) - 1, Number(d),
+      Number(h ?? 0), Number(mi ?? 0), Number(sec ?? 0),
+    );
+    if (!Number.isFinite(asUtc)) return null;
+    return asUtc - offsetMinutesOf(asUtc, tz) * 60_000;
+  }
+
+  /* 带时区的 ISO 串：交给 Date 自己解析 */
+  const t = Date.parse(s);
+  return Number.isNaN(t) ? null : t;
+}
+
+/**
+ * `tz` 在某个时刻相对 UTC 的偏移（分钟）。
+ *
+ * 用 `Intl` 反算，而不是维护一张时区表 —— DST 也能正确。
+ * `tz` 支持 IANA 名（`Asia/Shanghai`）与固定偏移（`+08:00`）。
+ */
+function offsetMinutesOf(utcMillis: number, tz: string): number {
+  try {
+    const fmt = new Intl.DateTimeFormat("en-US", {
+      timeZone: tz,
+      year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", second: "2-digit",
+      hour12: false,
+    });
+    const parts = fmt.formatToParts(new Date(utcMillis));
+    const pick = (t: string): number => Number(parts.find((p) => p.type === t)?.value ?? 0);
+    /* `hour` 在 24 小时制下可能给出 24（午夜），归一成 0 */
+    const hour = pick("hour") % 24;
+    const asUtc = Date.UTC(
+      pick("year"), pick("month") - 1, pick("day"),
+      hour, pick("minute"), pick("second"),
+    );
+    return Math.round((asUtc - utcMillis) / 60_000);
+  } catch {
+    return 0; /* 时区名非法 → 当 UTC，不抛 */
+  }
+}
+
+/** 一次 `Intl` 调用取齐格式化所需的全部部件。 */
+function timeParts(ms: number, tz: string, locale: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  try {
+    const fmt = new Intl.DateTimeFormat(locale, {
+      timeZone: tz,
+      year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", second: "2-digit",
+      weekday: "long", hour12: false,
+    });
+    for (const p of fmt.formatToParts(new Date(ms))) out[p.type] = p.value;
+  } catch {
+    /* 非法 tz / locale → 返回空部件，调用方拼出空串 */
+  }
+
+  /*
+   * 长/短名称需要**单独的 Intl 调用** —— 同一次调用里不能既要求
+   * `weekday: "long"` 又要求 `"short"`。月份同理。
+   */
+  try {
+    out["weekdayShort"] = new Intl.DateTimeFormat(locale, {
+      timeZone: tz,
+      weekday: "short",
+    }).format(new Date(ms));
+  } catch {
+    /* ignore */
+  }
+  try {
+    out["monthLong"] = new Intl.DateTimeFormat(locale, {
+      timeZone: tz,
+      month: "long",
+    }).format(new Date(ms));
+  } catch {
+    /* ignore */
+  }
+  try {
+    out["monthShort"] = new Intl.DateTimeFormat(locale, {
+      timeZone: tz,
+      month: "short",
+    }).format(new Date(ms));
+  } catch {
+    /* ignore */
+  }
+
+  out["hour"] = String(Number(out["hour"] ?? 0) % 24).padStart(2, "0");
+  return out;
+}
+
+/** 当天是星期几（0=周日）。 */
+function weekdayIndex(ms: number, tz: string): number {
+  const p = timeParts(ms, tz, "en-US");
+  const names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  const long = p["weekday"] ?? "";
+  const i = names.findIndex((n) => long.startsWith(n));
+  return i < 0 ? 0 : i;
 }
 
 /**
@@ -162,7 +305,290 @@ export const BUILTIN_FNS: Record<string, BuiltinFn> = {
       return xs.every((e) => set.has(JSON.stringify(e)));
     },
   },
+
+  /* ══════════════ 字符串原子 ══════════════ */
+
+  /**
+   * `trim(v)` —— 去掉首尾空白。
+   *
+   * 非字符串返回 `""`（与业务 helper 的兜底一致）。
+   */
+  trim: {
+    name: "trim",
+    ret: { kind: "str" },
+    checkArgs: (ts) =>
+      ts.length !== 1
+        ? `trim 需要 1 个参数，实际 ${ts.length} 个`
+        : ts[0]!.kind === "str" || ts[0]!.nullish === true
+          ? null
+          : `trim 只接受 str，实际是 ${kindName(ts[0])}`,
+    eval: ([v]) => (typeof v === "string" ? v.trim() : ""),
+  },
+
+  /**
+   * `join(list, sep)` —— 拼接数组。
+   *
+   * 跳过 `null` / `undefined` / `""` 元素（模板里空字段很常见，
+   * 留着会拼出 `a, , b`）。
+   */
+  join: {
+    name: "join",
+    ret: { kind: "str" },
+    checkArgs: (ts) => {
+      if (ts.length < 1 || ts.length > 2) return `join 需要 1~2 个参数，实际 ${ts.length} 个`;
+      if (ts[0]!.kind !== "array") return `join 的第一个参数必须是数组，实际是 ${kindName(ts[0])}`;
+      if (ts.length === 2 && ts[1]!.kind !== "str") {
+        return `join 的第二个参数必须是 str，实际是 ${kindName(ts[1])}`;
+      }
+      return null;
+    },
+    eval: ([list, sep]) => {
+      if (!Array.isArray(list)) return "";
+      const d = typeof sep === "string" ? sep : ", ";
+      return list.filter((x) => x !== null && x !== undefined && x !== "").join(d);
+    },
+  },
+
+  /**
+   * `oneline(v)` —— 多行文本压成一行。
+   *
+   * 逐行 trim、丢掉空行、**直接相连**（不插空格）。
+   *
+   * 为什么不插空格：中文排版里换行通常只是排版，插空格会变成
+   * 「理解您的担心 我们一步步来」这种别扭的间隔。需要空格时
+   * 自己显式写。
+   */
+  oneline: {
+    name: "oneline",
+    ret: { kind: "str" },
+    checkArgs: (ts) =>
+      ts.length !== 1
+        ? `oneline 需要 1 个参数，实际 ${ts.length} 个`
+        : ts[0]!.kind === "str" || ts[0]!.nullish === true
+          ? null
+          : `oneline 只接受 str，实际是 ${kindName(ts[0])}`,
+    eval: ([v]) =>
+      typeof v === "string"
+        ? v.split("\n").map((x) => x.trim()).filter(Boolean).join("")
+        : "",
+  },
+
+  /* ══════════════ 集合原子 ══════════════ */
+
+  /**
+   * `last(list)` —— 最后一个元素（空数组返回 null）。
+   *
+   * 返回类型**跟着实参走**：`last(array<int>)` → `int?`。
+   * 这是 `ret` 用函数形式的唯一原因 —— 它没法静态声明。
+   */
+  last: {
+    name: "last",
+    ret: (ts) => {
+      const t = ts[0];
+      if (!t || t.kind !== "array") return null;
+      return { ...t.items, nullish: true };
+    },
+    checkArgs: (ts) =>
+      ts.length !== 1
+        ? `last 需要 1 个参数，实际 ${ts.length} 个`
+        : ts[0]!.kind === "array"
+          ? null
+          : `last 只接受数组，实际是 ${kindName(ts[0])}`,
+    eval: ([v]) => (Array.isArray(v) && v.length > 0 ? v[v.length - 1] : null),
+  },
+
+  /* ══════════════ 时间 ══════════════ */
+
+  /**
+   * `now()` —— 当前 **Unix 毫秒时间戳**。
+   *
+   * ## 为什么是毫秒数而不是格式化字符串
+   *
+   * 时间戳是**时区无关**的。格式化时才需要时区 —— 同一个时间戳
+   * 可以按 `Asia/Shanghai`、`UTC`、`America/New_York` 各渲染一次。
+   * 返回字符串会把时区固化进去，信息就丢了。
+   *
+   * ## 非纯是预期的
+   *
+   * 同一次 dispatch 内多处调用 `now()` 会得到**毫秒级不同**的值。
+   * 这是允许的 —— 例如 `now() >= start && now() <= end` 理论上可能在
+   * 两次调用的间隙跨过边界。需要严格一致时，先把 `now()` 赋给字段：
+   *
+   *     t = now();
+   *     if t >= start && t <= end { ... }
+   */
+  now: {
+    name: "now",
+    ret: { kind: "int" },
+    checkArgs: (ts) => (ts.length === 0 ? null : `now 不接受参数，实际 ${ts.length} 个`),
+    eval: () => Date.now(),
+  },
+
+  /**
+   * `parseTime(v, tz?)` —— 把日期字符串转成**毫秒时间戳**。
+   *
+   * 支持的输入：
+   *
+   *   `"2026-05-01 10:00:00"`        无时区 → 按 `tz` 解释
+   *   `"2026-05-01"`                 只有日期 → 当天 00:00:00
+   *   `"2026-05-01T10:00:00+08:00"`  带时区 → 按它自己的
+   *   `"1714521600000"`              纯数字 → 当毫秒
+   *
+   * `tz` 缺省 `UTC`。解析失败返回 `0`（不抛异常）。
+   */
+  parseTime: {
+    name: "parseTime",
+    ret: { kind: "int" },
+    checkArgs: (ts) => {
+      if (ts.length < 1 || ts.length > 2) return `parseTime 需要 1~2 个参数，实际 ${ts.length} 个`;
+      if (ts.length === 2 && ts[1]!.kind !== "str") {
+        return `parseTime 的第二个参数（时区）必须是 str，实际是 ${kindName(ts[1])}`;
+      }
+      return null;
+    },
+    eval: ([v, tz]) => toMillis(v, typeof tz === "string" ? tz : "UTC") ?? 0,
+  },
+
+  /**
+   * `formatTime(ts, format, tz?, locale?)` —— 按自定义模板格式化时间。
+   *
+   * ## 占位符
+   *
+   *   YYYY  四位年        YY   两位年
+   *   MM    两位月        M    月（不补零）
+   *   DD    两位日        D    日（不补零）
+   *   HH    两位时        H    时（不补零）
+   *   mm    两位分        m    分（不补零）
+   *   ss    两位秒        s    秒（不补零）
+   *   dddd  星期全称      dd   星期简称
+   *   A     AM / PM
+   *
+   * 其余字符原样输出 —— 所以 `"YYYY年M月D日"` 直接可用，
+   * 不需要转义。
+   *
+   * ## 例子
+   *
+   *   formatTime(ts, "YYYYMMDDHHmmss", "Asia/Shanghai")        → 20260501100000
+   *   formatTime(ts, "YYYY-MM-DD dddd", "Asia/Shanghai")       → 2026-05-01 星期五
+   *   formatTime(ts, "M月D日", "Asia/Shanghai")                 → 5月1日
+   *   formatTime(ts, "dddd, MMMM D", "UTC", "en-US")          → Friday, May 1
+   *
+   * ## 参数
+   *
+   *   tz      IANA 名（`Asia/Shanghai`）或固定偏移（`+08:00`），缺省 `UTC`
+   *   locale  `zh-CN` / `en-US`，影响 `dddd` / `dd` 的语言，缺省 `zh-CN`
+   */
+  formatTime: {
+    name: "formatTime",
+    ret: { kind: "str" },
+    checkArgs: (ts) => {
+      if (ts.length < 2 || ts.length > 4) return `formatTime 需要 2~4 个参数，实际 ${ts.length} 个`;
+      for (let i = 2; i < ts.length; i++) {
+        if (ts[i]!.kind !== "str") {
+          return `formatTime 的第 ${i + 1} 个参数必须是 str，实际是 ${kindName(ts[i])}`;
+        }
+      }
+      return null;
+    },
+    eval: ([v, fmt, tz, locale]) => {
+      const zone = typeof tz === "string" ? tz : "UTC";
+      const loc = typeof locale === "string" ? locale : "zh-CN";
+      const ms = toMillis(v, zone);
+      if (ms === null) return "";
+      if (typeof fmt !== "string") return "";
+
+      const p = timeParts(ms, zone, loc);
+      const num = (k: string, pad: boolean): string => {
+        const n = String(Number(p[k] ?? 0));
+        return pad ? n.padStart(2, "0") : n;
+      };
+
+      /*
+       * 长占位符必须先替换（`dddd` 在 `dd` 之前、`YYYY` 在 `YY` 之前），
+       * 否则 `dddd` 会被 `dd` 吃掉前两个字符。
+       */
+      /*
+       * **单次扫描**替换，不能用 `split/join` 反复替换 ——
+       * `MMMM` → `May` 之后，后续的 `M` 规则会把 `May` 里的 `M` 再替换一次，
+       * 输出 `5ay`（实测踩过）。所以按位置从左到右一次扫完，
+       * 每个位置只匹配「最长」的那个占位符。
+       */
+      const tokens: readonly (readonly [string, string])[] = [
+        ["dddd", p["weekday"] ?? ""],
+        ["MMMM", p["monthLong"] ?? ""],
+        ["MMM", p["monthShort"] ?? ""],
+        ["dd", p["weekdayShort"] ?? ""],
+        ["YYYY", num("year", true)],
+        ["MM", num("month", true)],
+        ["DD", num("day", true)],
+        ["HH", num("hour", true)],
+        ["mm", num("minute", true)],
+        ["ss", num("second", true)],
+        ["YY", num("year", true).slice(-2)],
+        ["M", num("month", false)],
+        ["D", num("day", false)],
+        ["H", num("hour", false)],
+        ["m", num("minute", false)],
+        ["s", num("second", false)],
+        ["A", Number(p["hour"] ?? 0) < 12 ? "AM" : "PM"],
+      ];
+
+      let out = "";
+      let i = 0;
+      outer: while (i < fmt.length) {
+        for (const [k, v2] of tokens) {
+          if (fmt.startsWith(k, i)) {
+            out += v2;
+            i += k.length;
+            continue outer;
+          }
+        }
+        /* 不是占位符 → 原样输出（覆盖中文、标点、空格） */
+        out += fmt[i];
+        i += 1;
+      }
+      return out;
+    },
+  },
+
+  /**
+   * `weekday(ts, tz?, locale?)` —— 星期几（1=周一 … 7=周日）。
+   *
+   * 用数字而不是字符串，方便做条件判断：
+   *
+   *     if weekday(t) >= 6 { ... }   # 周末
+   */
+  weekday: {
+    name: "weekday",
+    ret: { kind: "int" },
+    checkArgs: (ts) =>
+      ts.length > 3
+        ? `weekday 最多 3 个参数，实际 ${ts.length} 个`
+        : ts.length === 0
+          ? `weekday 至少需要 1 个参数`
+          : null,
+    eval: ([v, tz]) => {
+      const zone = typeof tz === "string" ? tz : "UTC";
+      const ms = toMillis(v, zone);
+      if (ms === null) return 0;
+      /* Intl 的 dow：0=周日；转成 ISO 的 1=周一…7=周日 */
+      const dow = weekdayIndex(ms, zone);
+      return dow === 0 ? 7 : dow;
+    },
+  },
 };
+
+/**
+ * `ret` 是不是「按实参推类型」的函数形式。
+ *
+ * `FieldType` 是 union（全是对象），而函数也是对象 —— 直接
+ * `typeof ret === "function"` 在 TS 里收窄不了，所以单独给一个守卫。
+ */
+export function isDynamicRet(
+  ret: BuiltinFn["ret"],
+): ret is (argTypes: readonly FieldType[]) => FieldType | null {
+  return typeof ret === "function";
+}
 
 /** 全部内建函数名（供「模板里可用的名字」这类检查使用）。 */
 export const BUILTIN_FN_NAMES: readonly string[] = Object.keys(BUILTIN_FNS);

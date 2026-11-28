@@ -43,7 +43,7 @@ import { typeOfAst, nameToFieldType } from "./expr-type.js";
 import { parseExprCode } from "./parser.js";
 import { z as zod } from "zod";
 import { typeAtPath, resolveInTable, sameShape, fieldKindName, ignoreNullishField } from "@silvermelon233/cflows-schema";
-import { TypeEnv, getBuiltinFn, isBuiltinFn } from "@silvermelon233/cflows-schema";
+import { TypeEnv, getBuiltinFn, isBuiltinFn, isDynamicRet } from "@silvermelon233/cflows-schema";
 import { toField } from "@silvermelon233/cflows-engine";
 import { checkCond, type CondIssue } from "@silvermelon233/cflows-schema";
 import { condAstToStaticCond } from "./eval.js";
@@ -511,7 +511,20 @@ class Checker {
      */
     const builtin = getBuiltinFn(v.fn);
     if (builtin) {
-      for (const t of s.targets) this.declare(t.path, builtin.ret, t.pos);
+      /*
+       * 内建的返回类型可能是函数（`last(xs)` → 元素类型）。
+       * 用实参类型现推；推不出就**不登记**（留待后续轮次再推）。
+       */
+      const retDecl = builtin.ret;
+      const ret = isDynamicRet(retDecl)
+        ? retDecl(
+            [...v.args]
+              .sort((a, b) => Number(a.name) - Number(b.name))
+              .map((a) => this.exprType(a.value))
+              .filter((t): t is FieldType => t !== null),
+          )
+        : retDecl;
+      if (ret) for (const t of s.targets) this.declare(t.path, ret, t.pos);
       return;
     }
 

@@ -1,6 +1,6 @@
 # cflows — 设计与拆包方案
 
-> 版本：0.3 · 状态：5 个包全部发布（0.0.12）
+> 版本：0.4 · 状态：5 个包全部发布（0.0.14）
 
 ## 一、定位
 
@@ -65,7 +65,7 @@ dsl         → schema, engine, zod, chevrotain
 | `field-types` | 表操作：`typeAtPath`、`resolveInTable`、`sameShape`、`canonicalField`、`fieldKindName` |
 | `field-path` | 路径解析：最长前缀匹配、`arr[0]` 归一、`drillValue` |
 | `cond` | **算子**（`eq/ne/gt/gte/lt/lte/elementOf/isEmpty`）的定义 + 运行期求值 |
-| `builtin-fns` | **内建函数**（`len` / `subsetOf`）：值位置可用，无 z3 编码 |
+| `builtin-fns` | **内建函数** 10 个（见下节）：值位置可用，无 z3 编码 |
 | `cond-check` | 条件语义检查（算子 × 字段类型） |
 | `type-env` | `TypeEnv`：unification、union-find 路径压缩、不动点迭代 |
 | `node-kind` | 节点种类常量 |
@@ -153,6 +153,47 @@ if ok { ... }                      # ok 是 bool 字段，z3 完全可编码
 
 它原本是算子，但 `encode: () => null` —— 字面量形态根本无法编码。用它做条件会让
 覆盖证明失效（误报 not-exhaustive）。降级后语义更清晰且**能进证明**。
+
+### 内建函数清单
+
+| 函数 | 签名 | 说明 |
+|---|---|---|
+| `len` | `len(v) → int` | array / str / object 的长度 |
+| `subsetOf` | `subsetOf(xs, ys) → bool` | 子集判断（原算子降级） |
+| `trim` | `trim(v) → str` | 去首尾空白 |
+| `join` | `join(list, sep?) → str` | 拼接，跳过空元素 |
+| `oneline` | `oneline(v) → str` | 多行压一行（直接相连） |
+| `last` | `last(list) → T?` | 末元素，**返回类型跟着实参走** |
+| `now` | `now() → int` | 当前 Unix 毫秒时间戳 |
+| `parseTime` | `parseTime(v, tz?) → int` | 日期字符串 → 毫秒 |
+| `formatTime` | `formatTime(ts, fmt, tz?, locale?) → str` | 自定义模板格式化 |
+| `weekday` | `weekday(ts, tz?, locale?) → int` | 1=周一 … 7=周日 |
+
+**时间统一用 Unix 毫秒时间戳**，时区只在 `formatTime` / `weekday` 里介入 ——
+同一个时间戳可以按不同时区各渲染一次，返回字符串会把时区固化死。
+
+`formatTime` 的占位符：
+
+```
+YYYY YY  MM M  DD D  HH H  mm m  ss s  dddd dd  MMMM MMM  A
+```
+
+其余字符原样输出，所以 `"YYYY年M月D日 dddd"` 直接可用。长占位符优先
+（`dddd` 先于 `dd`、`MMMM` 先于 `MM`），实现用**单次扫描**而不是
+`split/join` —— 后者会把 `May` 里的 `M` 再替换一次（实际踩过）。
+
+### 内建函数**不要求纯**
+
+`now()` 每次返回不同值是**预期行为**，同一次 dispatch 内多处调用得到
+毫秒级差异也没关系。需要严格一致时把 `now()` 先赋给字段：
+
+```text
+t = now();
+if t >= start && t <= end { ... }
+```
+
+唯一约束是**不抛异常** —— 坏输入给兜底值（`""` / `0` / `null`）。
+内建函数在模板渲染里被大量直接调用，抛异常会把 flow 断在无法预期的位置。
 
 ### `len` 为什么是内建函数而不是算子
 
@@ -362,7 +403,8 @@ npm publish --workspaces
 | ✅ 7 | `subsetOf` 降级为内建函数、`isEmpty` 成为算子 | 三层模型落地 |
 | ✅ 8 | 模板检查独立成单元（`checkTemplateBody`） | flow 编译 + 模板检查可分别跑 |
 | ✅ 9 | 全局名空间（内建/function/helper/关键字/字段互斥） | 重名在注册期即拒 |
+| ✅ 10 | 内建函数扩到 10 个（字符串/集合/时间） | 宿主业务 helper 从 24 → 16 |
 
-**当前版本 `0.0.12`**，5 个包全部发布。
+**当前版本 `0.0.14`**，5 个包全部发布。
 
 每个阶段独立可验证，避免一次大爆炸。

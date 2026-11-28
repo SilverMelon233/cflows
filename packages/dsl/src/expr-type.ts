@@ -20,7 +20,7 @@
  */
 
 import type { FieldType } from "@silvermelon233/cflows-schema";
-import { fieldKindName, sameShape, typeAtPath, getBuiltinFn } from "@silvermelon233/cflows-schema";
+import { fieldKindName, sameShape, typeAtPath, getBuiltinFn, isDynamicRet } from "@silvermelon233/cflows-schema";
 import { toField } from "@silvermelon233/cflows-engine";
 import { getFunction } from "@silvermelon233/cflows-engine";
 import { isBoolExpr, type CondExpr, type Expr, type Pos } from "./ast.js";
@@ -266,7 +266,19 @@ export function typeOfAst(
        *   2. helper 的 returns
        */
       const b = getBuiltinFn(e.fn);
-      if (b) return b.ret;
+      if (b) {
+        /*
+         * `ret` 可能是函数（`last(xs)` 的返回类型跟着元素类型走）。
+         * 推不出实参类型时返回 null —— 宁可漏报，不要误报。
+         */
+        const ret = b.ret;
+        if (!isDynamicRet(ret)) return ret;
+        const args = [...e.args]
+          .sort((x, y) => Number(x.name) - Number(y.name))
+          .map((a) => typeOfAst(a.value, typeOfField, helperRet, env, aliases, report, unify));
+        if (args.some((t) => t === null)) return null;
+        return ret(args as FieldType[]);
+      }
 
       if (e.project) {
         const spec = getFunction(e.fn);
