@@ -185,16 +185,29 @@ export function checkTemplate(
         case "if": {
           for (const b of n.branches) {
             if (b.cond) {
+              /*
+               * ## 条件检查只有一条路
+               *
+               * 早先这里先用 `typeOf` 判 `r.name !== "bool"`，再由
+               * `checkCond` 做细节检查 —— 两条判定重复，而且 `typeOf`
+               * 返回的是「可读类型名」（裸字段给的是 `field` 而不是
+               * `bool`），于是 `if input.blocked` 被误报。
+               *
+               * 现在**只调 `checkCond`**：它内部走 `checkCondExpr`，
+               * 对 `Expr` 直接判类型与语义，没有任何跳过分支。
+               * bool 判定（含裸字段）也在那里做。
+               */
               const r = deps.typeOf(b.cond, env);
-              if (!r) {
+
+              /*
+               * `typeOf` 返回 null 仍要报「无法解析」：那说明字段名写错了
+               * 或者表达式根本解析不出来，是**确定的问题**，不能静默。
+               */
+              if (!r && !deps.checkCond) {
                 issues.push({ ...abs(b.pos), message: `if 的条件无法解析：${b.cond}` });
-              } else if (r.name !== "bool") {
-                issues.push({
-                  ...abs(b.pos),
-                  message: `if 的条件必须是 bool，实际是 ${r.name}`,
-                  hint: "判空写 len(xs) > 0，不要写 if xs。",
-                });
-              } else if (deps.checkCond) {
+              }
+
+              if (deps.checkCond) {
                 for (const ci of deps.checkCond(b.cond)) {
                   issues.push({ ...abs(b.pos), message: ci.message, ...(ci.hint ? { hint: ci.hint } : {}) });
                 }

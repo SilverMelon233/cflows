@@ -38,6 +38,7 @@ import type { FieldType } from "@silvermelon233/cflows-schema";
 import { helperTypeOf, helperTypesAll } from "@silvermelon233/cflows-helpers";
 import { parseTemplate } from "./template-ast.js";
 import { checkTemplateBody } from "./template-check.js";
+import { checkCondExpr } from "./cond-semantics.js";
 import { ownerOf, ownerLabel } from "@silvermelon233/cflows-schema";
 import { typeOfAst, nameToFieldType } from "./expr-type.js";
 import { parseExprCode } from "./parser.js";
@@ -46,7 +47,6 @@ import { typeAtPath, resolveInTable, sameShape, fieldKindName, ignoreNullishFiel
 import { TypeEnv, getBuiltinFn, isBuiltinFn, isDynamicRet } from "@silvermelon233/cflows-schema";
 import { toField } from "@silvermelon233/cflows-engine";
 import { checkCond, type CondIssue } from "@silvermelon233/cflows-schema";
-import { condAstToStaticCond } from "./eval.js";
 import { unencodableIn } from "./cond-encodable.js";
 import { fromJsonSchema } from "@silvermelon233/cflows-schema";
 import { getFunction } from "@silvermelon233/cflows-engine";
@@ -1112,291 +1112,37 @@ class Checker {
    */
   private verifyCond(c: Expr): void {
     /*
-     * 先判「能不能落进 `Cond`（存储形态）」。
+     * ① 能不能落进 `Cond`（存储形态）—— 与 lower 共用一份规则。
      *
-     * 这一步与 lower 共用同一份规则，所以下面各分支只需关心**类型**，
-     * 不必再操心「函数调用」—— 那类错误在这里已经报过。
-     *
-     * 注意：**模板**条件不走这里。模板是立即求值的，`${if len(x) > 0}`
-     * 合法（见 `checkTemplateCond`）。
+     * 这是 **flow 的 if 专属**约束（条件要进 z3 证明）。模板的
+     * `${if ...}` 是立即求值，不需要它。
      */
     for (const issue of unencodableIn(c)) {
       this.err(issue.pos, issue.message, issue.hint);
     }
 
-    /* 整体必须是 bool —— 否则 `if x + 1` 会被当成「非空即真」放过去 */
-    const t = this.exprType(c);
-    if (t && t.kind !== "bool") {
-      this.err(
-        c.pos,
-        `if 的条件必须是 bool，实际是 ${fieldKindName(t)}`,
-        "判空写 `x isEmpty` 或 `len(xs) > 0`，不要直接写字段名。",
-      );
-    }
-
-    switch (c.kind) {
-      case "and":
-      case "or":
-        for (const x of c.items) this.verifyCond(x);
-        return;
-      case "not":
-        this.verifyCond(c.inner);
-        return;
-      case "bool":
-        return;
-      case "compare":
-        this.verifyCompare(c);
-        return;
-      case "elementOf":
-        this.verifyElementOf(c);
-        return;
-      case "isEmpty":
-        this.verifyIsEmpty(c);
-        return;
-
-      default:
-        /*
-         * 非布尔表达式当条件（`if x`、`if a + b`）。
-         *
-         * 不在这里重复报错 —— 上面 `exprType` 的 bool 判定已经报过了。
-         * 但要继续检查它的内部（字段是否存在、调用是否合法），
-         * 否则「未知字段」这类错会被吞掉。
-         */
-        this.verifyExpr(c);
-        return;
-    }
-  }
-
-  /**
-   * `x isEmpty` —— 一元算子，只接受 array / str。
-   *
-   * 与 `OPS.isEmpty.fieldKinds` 保持一致：object 的字段编译期固定，
-   * 不存在「空对象」这种运行期状态；数值/布尔没有「空」的概念。
-   */
-  private verifyIsEmpty(c: Extract<CondExpr, { kind: "isEmpty" }>): void {
-    const t = this.operandType(c.left);
     /*
-     * 左侧可以是任意表达式（含函数调用）—— `x isEmpty` 是**值**的运算，
-     * 不是「字段专属」。`len(x) isEmpty` 没意义，但那是类型错（len
-     * 返回 int），由下面的类型判定拦。
+     * ② 语义检查（含「整体必须是 bool」）——
+     * 交给共用模块，与模板的 `${if ...}` 同一份规则。 —— 交给**共用模块**，与模板的 `${if ...}` 同一份规则。
+     *
+     * 早先这里是三个私有方法（verifyCompare / verifyElementOf /
+     * verifyIsEmpty），模板侧则走 `Expr → Cond → checkCond`（转换失败
+     * 就整个跳过）—— 两条路的覆盖范围不一致。现在合并成
+     * `checkCondExpr`，**没有任何跳过分支**。
      */
-    this.verifyExpr(c.left);
-    if (!t) return; /* 推不出：不误报 */
-    if (t.kind !== "array" && t.kind !== "str") {
-      this.err(
-        c.pos,
-        `isEmpty 只接受 array / str：${fieldKindName(t)}`,
-        "object 的字段在编译期固定，没有「空对象」；数值/布尔没有「空」的概念。",
-      );
+    for (const issue of checkCondExpr(c, { typeOf: (e) => this.exprType(e) })) {
+      this.err(issue.pos, issue.message, issue.hint);
     }
-  }
-
-  /**
-   * 操作数的类型。
-   *
-   * 现在操作数就是普通 `Expr`，所以直接复用完整的表达式类型推导 ——
-   * 不再需要「字面量 / 字段 / 调用」三分支的手写判断。
-   */
-  private operandType(o: Expr): FieldType | null {
-    return this.exprType(o);
-  }
-
-  private verifyCompare(c: Extract<CondExpr, { kind: "compare" }>): void {
-    const lt = this.fieldTypeOf(c.left);
-    const rt = this.fieldTypeOf(c.right);
 
     /*
-     * 两侧都要**递归校验内部**。
+     * ④ 引用检查 —— 字段是否存在、调用是否合法。
      *
-     * 早先只对 `field` 做 lookup，于是 `len(input.n) > 0` 里的
-     * `len(...)` 调用**完全没被检查** —— 参数类型不合法也能通过。
-     * 现在操作数是任意 `Expr`，必须走 `verifyExpr` 才能覆盖调用。
+     * 语义模块只判「条件本身合不合理」，不查引用，所以这步仍要做。
      */
-    this.verifyExpr(c.left);
-    this.verifyExpr(c.right);
-
-    const ordering = c.op === "gt" || c.op === "gte" || c.op === "lt" || c.op === "lte";
-
-    /* 有序比较：只允许数值 */
-    if (ordering) {
-      for (const [side, t] of [["左", lt], ["右", rt]] as const) {
-        if (t && t.kind !== "int" && t.kind !== "float") {
-          this.err(
-            c.pos,
-            `有序比较只能用于数值：${side}侧是 ${fieldKindName(t)}`,
-            `字符串/枚举的字典序对 SMT 证明不可靠（z3 里它们是下标），引擎不支持。`,
-          );
-        }
-      }
-    }
-
-    /* 相等比较：只允许标量 */
-    if (!ordering) {
-      for (const [side, t] of [["左", lt], ["右", rt]] as const) {
-        if (t && !isScalar(t)) {
-          this.err(
-            c.pos,
-            `相等比较只支持标量：${side}侧是 ${fieldKindName(t)}`,
-            `数组/对象之间一律视为不相等（引擎不对复合值建模）。`,
-          );
-        }
-      }
-    }
-
-    /* 可空字段参与比较必须写 `!`（与 null 字面量比较除外） */
-    const rightIsNull = isLiteralExpr(c.right) && literalValueOf(c.right) === null;
-    const leftIsNull = isLiteralExpr(c.left) && literalValueOf(c.left) === null;
-    this.checkNullGuard(c.left, c.pos, c.op, rightIsNull);
-    this.checkNullGuard(c.right, c.pos, c.op, leftIsNull);
-
-    /*
-     * 两侧类型必须兼容。
-     *
-     * 字面量可以**被推断**成字段的类型：
-     *
-     *     planning.type == "学情学需类"     str 字面量 → enum 字段  ✅
-     *     score > 1                        int 字面量 → int 字段   ✅
-     *     name == 1                        int 字面量 → str 字段   ❌
-     *
-     * 任一方向成立即可（谁宽谁窄不重要，字面量会被推断）。
-     */
-    if (lt && rt) {
-      const compatible =
-        sameShape(ignoreNullishField(lt), ignoreNullishField(rt)) ||
-        literalFitsType(lt, rt) ||
-        literalFitsType(rt, lt);
-      if (!compatible) {
-        this.err(
-          c.pos,
-          `比较两侧类型不一致`,
-          `左 ${fieldKindName(lt)}，右 ${fieldKindName(rt)}。`,
-        );
-      }
-    }
+    this.verifyExpr(c);
   }
 
-  /**
-   * 可空操作数必须写 `!`。
-   *
-   * `x == null` / `x != null` 例外 —— 那是**有意**比较 null。
-   */
-  private checkNullGuard(o: Expr, at: Pos, op: string, otherIsNull = false): void {
-    if (o.kind !== "field") return;
-    const t = resolveInTable(this.types, o.path);
-    if (!t || t.nullish !== true) return;
-    /*
-     * 与 null 字面量比较是**有意**判断「有没有值」，不需要 `!`
-     * （写了 `!` 反而恒假）。
-     */
-    if ((op === "eq" || op === "ne") && otherIsNull) return;
-    if (o.nonNull) return;
-    this.err(
-      at,
-      `可空字段参与比较但未排除 null：${o.path}`,
-      `写 ${o.path}! 表示「非空时才满足」，等价于 ${o.path} != null and ...；` +
-        `运行期若真的是 null，整个条件判 false。`,
-    );
-  }
 
-  private fieldTypeOf(o: Expr): FieldType | null {
-    return this.operandType(o);
-  }
-
-  /**
-   * `x elementOf container`：x 是容器的一个元素。
-   *
-   * 容器必须是 array（且元素是标量）；x 的类型必须等于元素类型。
-   */
-  private verifyElementOf(c: Extract<CondExpr, { kind: "elementOf" }>): void {
-    if (Array.isArray(c.right)) {
-      /*
-       * 字面量元组：左侧是元素，元组是集合。
-       *
-       * ## 字面量按**左侧类型**推断，不要求同形
-       *
-       * `planning.tools elementOf ("kb_search","case_strategy")`
-       * 里，`planning.tools` 是 enum，字面量 `"kb_search"` 本身只能推出
-       * str —— 但它应当被**推断为那个 enum 的取值**。
-       *
-       * 所以只要字面量的「底层形态」兼容（str 字面量配 enum 字段），
-       * 就放行；真正的取值域检查在域校验里做（`literal-out-of-domain`）。
-       */
-      const lt = this.operandType(c.left);
-      this.verifyExpr(c.left);
-      for (const item of c.right) this.verifyExpr(item);
-
-      if (lt) {
-        for (const item of c.right) {
-          const lit = this.inferLiteral(item);
-          if (!lit) continue;
-          if (!literalFitsType(lit, lt)) {
-            this.err(
-              c.pos,
-              `elementOf 的两侧类型不一致`,
-              `左侧是 ${fieldKindName(lt)}，元组里有 ${fieldKindName(lit)} 的字面量。`,
-            );
-            break;
-          }
-        }
-      }
-      this.checkNullGuard(c.left, c.pos, "elementOf");
-      return;
-    }
-
-    /* 容器是字段（不是数组字面量时 TS 才知道是 FieldRef） */
-    const container = c.right as FieldRef;
-    const ct = this.lookup(container.path, container.pos);
-    const lt = this.operandType(c.left);
-    this.verifyExpr(c.left);
-
-    if (ct) {
-      if (ct.kind !== "array") {
-        this.err(c.pos, `elementOf 的右侧必须是数组：${container.path} 是 ${fieldKindName(ct)}`);
-      } else if (!isScalar(ct.items)) {
-        this.err(
-          c.pos,
-          `elementOf 只支持标量元素：${container.path} 的元素是 ${fieldKindName(ct.items)}`,
-          `数组/对象之间不判相等，嵌套集合的成员关系无法可靠判别。`,
-        );
-      } else if (lt && !literalFitsType(lt, ct.items) && !sameShape(ignoreNullishField(lt), ignoreNullishField(ct.items))) {
-        this.err(
-          c.pos,
-          `elementOf 两侧类型不一致`,
-          `左 ${fieldKindName(lt)}，容器元素 ${fieldKindName(ct.items)}。`,
-        );
-      }
-    }
-    this.checkNullGuard(c.left, c.pos, "elementOf");
-  }
-
-}
-
-/**
- * 字面量类型能否**充当**目标类型。
- *
- * 与 `sameShape` 不同：这里允许「被推断」——
- *
- *   str 字面量 → enum 字段    ✅（`"a"` 就是那个 enum 的取值）
- *   int 字面量 → float 字段   ✅
- *   str 字面量 → int 字段     ❌
- *
- * 真正的取值域检查（`"foo"` 不在 enum 里）在编译期的域校验做。
- */
-function literalFitsType(lit: FieldType, target: FieldType): boolean {
-  switch (target.kind) {
-    case "str":
-      return lit.kind === "str";
-    case "enum":
-      return lit.kind === "str";
-    case "int":
-      return lit.kind === "int" || lit.kind === "float";
-    case "float":
-      return lit.kind === "int" || lit.kind === "float";
-    case "bool":
-      return lit.kind === "bool";
-    default:
-      return sameShape(ignoreNullishField(lit), ignoreNullishField(target));
-  }
 }
 
 /** 判断表达式的 AST 节点是否是条件（`a > 0` 赋值给 bool 字段）。 */

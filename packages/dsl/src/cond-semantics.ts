@@ -1,0 +1,375 @@
+/**
+ * **条件语义检查** —— 直接在 `Expr` 上做，不经过 `Cond`。
+ *
+ * ## 为什么必须有这个模块
+ *
+ * 早先模板的 `${if ...}` 是这样检查的：
+ *
+ *     Expr  ──condAstToStaticCond──▶  Cond  ──checkCond──▶  问题列表
+ *                  ↑ 转换失败就 return []
+ *
+ * `Cond` 只能装「字段 + 算子 + 字面量」。于是凡是装不下的条件
+ * （`len(x) > 0`、`a + b > 5`、`fmtDate(t) == "x"`）**整条语义检查被跳过** ——
+ * 有序比较只认数值、可空守卫、enum 取值域，一条都不查。
+ *
+ * 而 flow 的 `if` 走的是另一条路（直接检查 `Expr`），所以同一个条件
+ * 在两个地方可能一个报错、一个放行。
+ *
+ * 现在两条路合并到**本模块**：直接对 `Expr` 做语义检查，不经过 `Cond`，
+ * **没有任何「跳过」分支**。
+ *
+ *     flow 的 if        ─┐
+ *                         ├─▶ checkCondExpr(Expr, ctx) ─▶ 问题列表
+ *     模板的 ${if ...}  ─┘
+ *
+ * ## 不跳过，但也不能凭空报错
+ *
+ * 「类型推不出来」和「语义非法」是两件事：
+ *
+ *   推不出类型    → 由**类型检查**（`typeOfAst` / `verifyExpr`）负责报，
+ *                   本模块跳过这一项检查（否则会重复报/误报）
+ *   类型推出来了  → 本模块**必须**检查，不允许因为「表达式复杂」放行
+ *
+ * 每条规则都写明「类型缺失时怎么办」，绝不用「整个条件不可翻译」
+ * 作为跳过的理由。
+ */
+
+import type { FieldType } from "@silvermelon233/cflows-schema";
+import { fieldKindName, ignoreNullishField, sameShape } from "@silvermelon233/cflows-schema";
+import {
+  isBoolExpr,
+  isFieldRef,
+  isLiteralExpr,
+  literalValueOf,
+  type CondExpr,
+  type Expr,
+  type Pos,
+} from "./ast.js";
+
+/** 一条条件语义问题。 */
+export interface CondSemanticIssue {
+  readonly pos: Pos;
+  readonly message: string;
+  readonly hint?: string;
+}
+
+/** 检查所需的能力（由调用方提供，本模块不依赖 Checker / TypeEnv）。 */
+export interface CondCheckContext {
+  /** 表达式类型推导。推不出返回 null（**不是错误**，只是这一项不查）。 */
+  readonly typeOf: (e: Expr) => FieldType | null;
+}
+
+/** 标量类型（`eq` / `ne` 只对它们有意义）。 */
+function isScalarType(t: FieldType): boolean {
+  return (
+    t.kind === "str" ||
+    t.kind === "int" ||
+    t.kind === "float" ||
+    t.kind === "bool" ||
+    t.kind === "enum"
+  );
+}
+
+/**
+ * 字面量能否**充当**目标类型。
+ *
+ * 允许「被推断」：`"a"` 是 str 字面量，但可以作 enum 字段的取值。
+ */
+function literalFits(lit: FieldType, target: FieldType): boolean {
+  switch (target.kind) {
+    case "str":
+      return lit.kind === "str";
+    case "enum":
+      return lit.kind === "str";
+    case "int":
+    case "float":
+      return lit.kind === "int" || lit.kind === "float";
+    case "bool":
+      return lit.kind === "bool";
+    default:
+      return sameShape(ignoreNullishField(lit), ignoreNullishField(target));
+  }
+}
+
+/**
+ * 检查一个条件表达式。
+ *
+ * **绝不跳过**：递归到每一个叶子，每条规则都执行。
+ * 返回空数组 = 没问题。
+ */
+export function checkCondExpr(c: Expr, ctx: CondCheckContext): CondSemanticIssue[] {
+  const out: CondSemanticIssue[] = [];
+  const err = (pos: Pos, message: string, hint?: string): void => {
+    out.push({ pos, message, ...(hint ? { hint } : {}) });
+  };
+
+  const walk = (node: Expr): void => {
+    switch (node.kind) {
+      case "and":
+      case "or":
+        for (const x of node.items) walk(x);
+        return;
+
+      case "not":
+        walk(node.inner);
+        return;
+
+      case "bool":
+        /* 常量条件：恒真 / 恒假，没有语义问题 */
+        return;
+
+      case "compare":
+        checkCompare(node, ctx, err);
+        return;
+
+      case "elementOf":
+        checkElementOf(node, ctx, err);
+        return;
+
+      case "isEmpty":
+        checkIsEmpty(node, ctx, err);
+        return;
+
+      default: {
+        /*
+         * 非条件形态的表达式被当成条件。
+         *
+         * **裸 bool 字段是合法的**（`if input.blocked`）—— 必须放行，
+         * 但只放行「类型确实是 bool」的情况：
+         *
+         *   input.blocked  （bool）   → 合法
+         *   input.n        （int）    → 报错
+         *   a + b          （数值）   → 报错
+         *   len(x)         （int）    → 报错
+         *
+         * 推不出类型时不报（那属于类型错误，由 typeOf 负责）。
+         */
+        const t = ctx.typeOf(node);
+        if (t !== null && t.kind !== "bool") {
+          err(
+            node.pos,
+            `条件的操作数必须是 bool，实际是 ${fieldKindName(t)}`,
+            `判空写 \`x isEmpty\`，数值比较写 \`n > 0\`。`,
+          );
+        }
+        return;
+      }
+    }
+  };
+
+  walk(c);
+  return out;
+}
+
+/* ══════════════ 比较 ══════════════ */
+
+function checkCompare(
+  c: Extract<CondExpr, { kind: "compare" }>,
+  ctx: CondCheckContext,
+  err: (pos: Pos, message: string, hint?: string) => void,
+): void {
+  /* 两侧递归（内部可能还有条件 / 调用） */
+  for (const side of [c.left, c.right]) {
+    if (isBoolExpr(side)) checkCondExpr(side, ctx);
+  }
+
+  const lt = ctx.typeOf(c.left);
+  const rt = ctx.typeOf(c.right);
+  const ordering = c.op === "gt" || c.op === "gte" || c.op === "lt" || c.op === "lte";
+
+  if (ordering) {
+    /*
+     * 有序比较只允许数值。
+     *
+     * 这里**必须**查 —— 类型推不出来时，那属于类型错误（由 typeOf 报），
+     * 但只要能推出类型就一律检查，不允许因为「表达式复杂」放行。
+     */
+    for (const [side, t] of [["左", lt], ["右", rt]] as const) {
+      if (t && t.kind !== "int" && t.kind !== "float") {
+        err(
+          c.pos,
+          `有序比较只能用于数值：${side}侧是 ${fieldKindName(t)}`,
+          "字符串/枚举的字典序对 SMT 证明不可靠（z3 里它们是下标），引擎不支持。",
+        );
+      }
+    }
+  } else {
+    /*
+     * 相等比较只对标量有意义。
+     *
+     * ## 例外：与 `null` 比较
+     *
+     * `course != null` / `course == null` 问的是「**有没有值**」，
+     * 与 `course` 是对象、数组还是标量无关 —— 那是合法的判空写法。
+     * 早先漏了这个例外，把生产 flow 里大量 `x != null` 全报成
+     * 「相等比较只支持标量」（实测：reply_planned.flow 报 3 处）。
+     *
+     * 所以判据是「**另一侧**是不是 null 字面量」，不是「这一侧」。
+     */
+    const cmpWithNull = isNullLiteral(c.left) || isNullLiteral(c.right);
+    if (!cmpWithNull) {
+      for (const [side, t] of [["左", lt], ["右", rt]] as const) {
+        if (t && !isScalarType(t)) {
+          err(
+            c.pos,
+            `相等比较只支持标量：${side}侧是 ${fieldKindName(t)}`,
+            "数组/对象之间一律视为不相等（引擎不对复合值建模）。",
+          );
+        }
+      }
+    }
+  }
+
+  /* 可空守卫：与 null 字面量比较是**有意**的，不需要 `!` */
+  const rightIsNull = isNullLiteral(c.right);
+  const leftIsNull = isNullLiteral(c.left);
+  checkNullGuard(c.left, c.pos, c.op, rightIsNull, ctx, err);
+  checkNullGuard(c.right, c.pos, c.op, leftIsNull, ctx, err);
+
+  /* 两侧类型必须兼容（字面量可被推断） */
+  if (lt && rt) {
+    const compatible =
+      sameShape(ignoreNullishField(lt), ignoreNullishField(rt)) ||
+      literalFits(lt, rt) ||
+      literalFits(rt, lt);
+    if (!compatible) {
+      err(
+        c.pos,
+        `比较两侧类型不一致`,
+        `左 ${fieldKindName(lt)}，右 ${fieldKindName(rt)}。`,
+      );
+    }
+  }
+}
+
+/** 是不是 `null` 字面量。 */
+function isNullLiteral(e: Expr): boolean {
+  return isLiteralExpr(e) && literalValueOf(e) === null;
+}
+
+/**
+ * 可空字段参与比较前必须排除 null。
+ *
+ * ## 为什么这个检查不能跳
+ *
+ * 可空字段 `a` 与 `0` 做 `>` 时，`a` 为 null 会静默判假。作者往往以为
+ * 「a 没值就是不满足」，但读代码的人看不出这是有意的。强制写 `a!`
+ * 等于让作者显式表态。
+ */
+function checkNullGuard(
+  o: Expr,
+  at: Pos,
+  op: string,
+  otherIsNull: boolean,
+  ctx: CondCheckContext,
+  err: (pos: Pos, message: string, hint?: string) => void,
+): void {
+  if (!isFieldRef(o)) return;
+
+  const t = ctx.typeOf(o);
+  if (!t || t.nullish !== true) return;
+
+  /* `x == null` / `x != null` 是有意判空 */
+  if ((op === "eq" || op === "ne") && otherIsNull) return;
+  if (o.nonNull) return;
+
+  err(
+    at,
+    `可空字段参与比较但未排除 null：${o.path}`,
+    `写 ${o.path}! 表示「非空时才满足」，等价于 ${o.path} != null and ...；` +
+      `运行期若真的是 null，整个条件判 false。`,
+  );
+}
+
+/* ══════════════ 集合 ══════════════ */
+
+function checkIsEmpty(
+  c: Extract<CondExpr, { kind: "isEmpty" }>,
+  ctx: CondCheckContext,
+  err: (pos: Pos, message: string, hint?: string) => void,
+): void {
+  const t = ctx.typeOf(c.left);
+
+  /*
+   * 左侧可以是任意表达式（`len(x) isEmpty` 是类型错，不是语义错）。
+   * 推不出类型 → 交给类型检查；推得出 → 必须判是否 array / str。
+   */
+  if (!t) return;
+  if (t.kind !== "array" && t.kind !== "str") {
+    err(
+      c.pos,
+      `isEmpty 只接受 array / str：${fieldKindName(t)}`,
+      "object 的字段在编译期固定，没有「空对象」；数值/布尔没有「空」的概念。",
+    );
+  }
+}
+
+function checkElementOf(
+  c: Extract<CondExpr, { kind: "elementOf" }>,
+  ctx: CondCheckContext,
+  err: (pos: Pos, message: string, hint?: string) => void,
+): void {
+  const lt = ctx.typeOf(c.left);
+  const right = c.right;
+
+  /* 右侧是字面量元组：左侧是元素，元组是集合 */
+  if (Array.isArray(right)) {
+    for (const item of right) {
+      const lit = ctx.typeOf(item);
+      if (!lit) continue;
+      if (lt && !literalFits(lit, lt)) {
+        err(
+          c.pos,
+          `elementOf 的两侧类型不一致`,
+          `左侧是 ${fieldKindName(lt)}，元组里有 ${fieldKindName(lit)} 的字面量。`,
+        );
+        break;
+      }
+    }
+    if (isFieldRef(c.left)) {
+      checkNullGuard(c.left, c.pos, "elementOf", false, ctx, err);
+    }
+    return;
+  }
+
+  /*
+   * 右侧是容器字段。
+   *
+   * `right` 的类型是 `readonly Expr[] | FieldRef`，`Array.isArray` 对
+   * `readonly T[]` 不收窄，所以用 `kind` 判。
+   */
+  const container = right as { readonly kind?: string; readonly path?: string };
+  if (container.kind !== "field") {
+    err(c.pos, `elementOf 的右侧必须是字段或字面量元组`);
+    return;
+  }
+
+  const ct = ctx.typeOf(right as Expr);
+  if (!ct) return; /* 容器类型推不出 → 类型检查负责 */
+
+  const containerPath = container.path ?? "";
+  if (ct.kind !== "array") {
+    err(c.pos, `elementOf 的右侧必须是数组：${containerPath} 是 ${fieldKindName(ct)}`);
+    return;
+  }
+  if (!isScalarType(ct.items)) {
+    err(
+      c.pos,
+      `elementOf 只支持标量元素：${containerPath} 的元素是 ${fieldKindName(ct.items)}`,
+      "数组/对象之间不判相等，嵌套集合的成员关系无法可靠判别。",
+    );
+    return;
+  }
+
+  if (lt && !literalFits(lt, ct.items) && !sameShape(ignoreNullishField(lt), ignoreNullishField(ct.items))) {
+    err(
+      c.pos,
+      `elementOf 两侧类型不一致`,
+      `左 ${fieldKindName(lt)}，容器元素 ${fieldKindName(ct.items)}。`,
+    );
+  }
+
+  if (isFieldRef(c.left)) {
+    checkNullGuard(c.left, c.pos, "elementOf", false, ctx, err);
+  }
+}

@@ -52,11 +52,11 @@ import { parseTemplate } from "./template-ast.js";
 import { checkTemplate, type TemplateIssue } from "./template-render.js";
 import { parseExprCode } from "./parser.js";
 import { checkCond, type CondIssue } from "@silvermelon233/cflows-schema";
-import { condAstToStaticCond } from "./eval.js";
+import { checkCondExpr } from "./cond-semantics.js";
 import { helperTypeOf, helperTypesAll } from "@silvermelon233/cflows-helpers";
 import { templateHelperCalls } from "./template-refs.js";
 import { typeOfAst, nameToFieldType } from "./expr-type.js";
-import { isBoolExpr } from "./ast.js";
+import { isBoolExpr, type Expr } from "./ast.js";
 
 
 /** 一条模板问题（带源码位置）。 */
@@ -111,11 +111,18 @@ export function checkTemplateBody(
   const aliases = ctx.aliases ?? new Map();
 
   /* ── ② 结构 / 插值 / 条件 / 迭代 ── */
+  /** 表达式类型诊断（`x + 1` 里 x 不是数值之类），带 Pos。 */
+  const exprIssues: { pos: Pos; message: string; hint?: string }[] = [];
+
   const structural = checkTemplate(
     tpl.ast.nodes,
     {
       typeOf: (code, env) => {
-        const t = templateExprType(code, env, ctx, aliases);
+        /*
+         * 插值的类型诊断也要收集 —— `x + 1`（x 是 str）这类错误
+         * 不能因为「checkTemplate 只关心能不能推出类型」就被丢掉。
+         */
+        const t = templateExprType(code, env, ctx, aliases, exprIssues);
         return t ? { name: fieldKindName(t), scalar: isScalarField(t), raw: t } : null;
       },
       evalExpr: () => undefined, /* 编译期不求值 */
@@ -124,7 +131,21 @@ export function checkTemplateBody(
     },
     startPos,
   );
-  out.push(...structural);
+  /*
+   * 类型诊断与结构诊断合并。
+   *
+   * 必须合并而不是二选一 —— 两类都是模板的问题，丢掉任何一类
+   * 就等于「跳过语义检查」。
+   */
+  out.push(
+    ...exprIssues.map((i) => ({
+      line: i.pos.line,
+      column: i.pos.column,
+      message: i.message,
+      ...(i.hint ? { hint: i.hint } : {}),
+    })),
+    ...structural,
+  );
 
   /* ── ③ helper 引用（名字 / 参数 / 返回类型） ── */
   out.push(...helperRefIssues(body, ctx, startPos));
@@ -265,10 +286,31 @@ function templateExprType(
   env: Readonly<Record<string, { readonly name: string; readonly raw?: unknown }>>,
   ctx: TemplateCheckContext,
   aliases: ReadonlyMap<string, FieldType>,
+  exprIssues?: { pos: Pos; message: string; hint?: string }[],
 ): FieldType | null {
   const parsed = parseExprCode(code);
   if (!parsed.expr) return null;
+  return exprType(parsed.expr, env, ctx, aliases, exprIssues);
+}
 
+/**
+ * **对 AST 节点求类型**（不经过源码字符串）。
+ *
+ * `checkCondExpr` 拿到的是 `Expr` 而不是源码，所以需要这一层。
+ * 与 `templateExprType` 共享同一份类型推导，避免两套逻辑。
+ */
+function exprType(
+  e: Expr,
+  env: Readonly<Record<string, { readonly name: string; readonly raw?: unknown }>>,
+  ctx: TemplateCheckContext,
+  aliases: ReadonlyMap<string, FieldType>,
+  /**
+   * 类型诊断收集器。不传则丢弃。
+   *
+   * **调用方必须传**，否则 `x + 1`（x 是 str）这类错误会被静默忽略。
+   */
+  exprIssues: { pos: Pos; message: string; hint?: string }[] = [],
+): FieldType | null {
   const typeOfField = (path: string): FieldType | null => {
     const seg = path.split(".")[0]!;
 
@@ -293,21 +335,36 @@ function templateExprType(
     return fromZod(ht.returns as never);
   };
 
-  return typeOfAst(parsed.expr, typeOfField, helperRet, env, aliases);
+  return typeOfAst(
+    e,
+    typeOfField,
+    helperRet,
+    env,
+    aliases,
+    /*
+     * **类型错误必须上报**。
+     *
+     * 早先这里不传 report，于是 `x + 1`（x 是 str）这类错误被静默丢弃 ——
+     * `checkTemplate` 只查「插值类型能不能推出」，查不出这个。
+     * 现在把诊断收集进 `exprIssues`，由调用方合并进问题列表。
+     */
+    (pos, message, hint) => {
+      exprIssues.push({ pos, message, ...(hint ? { hint } : {}) });
+    },
+  );
 }
 
 /**
  * 模板 `${if cond}` 的语义检查。
  *
- * 把条件翻译成 `Cond` 后交给 `cond-check` —— 与 flow 的 `if` **同一套规则**：
+ * ## 与 flow 的 `if` 走**同一条**路径
  *
- *   可空字段参与有序比较必须写 `a!`
- *   算子只适用于特定字段类型
- *   非可空字段写 `== null` 恒假
- *   字面量必须在 enum 取值域内
+ * 早先这里是 `Expr → Cond → checkCond`，转换失败就 `return []`
+ * —— 于是 `len(x) > 0`、`a + b > 5` 这类条件**整条语义检查被跳过**。
  *
- * 翻译不成 `Cond` 的（`len(xs) > 0`）直接跳过 —— 模板是立即求值，
- * 那类条件没有「字段 + 算子」形态，合法性由 `typeOf` 覆盖。
+ * 现在直接调 `checkCondExpr`，不经过 `Cond`，**没有任何跳过分支**。
+ * 类型推不出来时只跳过「这一项的判定」（那属于类型错误，由 typeOf 报），
+ * 而不是跳过整个条件。
  */
 function templateCondIssues(
   code: string,
@@ -315,10 +372,19 @@ function templateCondIssues(
   aliases: ReadonlyMap<string, FieldType>,
 ): { message: string; hint?: string }[] {
   const parsed = parseExprCode(code);
-  if (!parsed.expr || !isBoolExpr(parsed.expr)) return [];
+  if (!parsed.expr) return [];
 
-  const cond = condAstToStaticCond(parsed.expr);
-  if (!cond) return [];
+  /*
+   * 不在这里预判 bool —— `checkCondExpr` 统一处理（含裸 bool 字段）。
+   *
+   * 早先这里对「非 isBoolExpr」直接报错，于是 `if input.blocked`
+   * （裸 bool 字段）被误报 —— 那是合法且最常用的写法。
+   *
+   * `checkCondExpr` 会：
+   *   裸 bool 字段   → 放行
+   *   裸非 bool 字段 → 报「必须是 bool」
+   *   `a + b`        → 报「必须是 bool」
+   */
 
   const resolve = (path: string): FieldType | null => {
     const seg = path.split(".")[0]!;
@@ -327,9 +393,22 @@ function templateCondIssues(
     return ctx.fieldType(path);
   };
 
-  /* `z3Encodable: false` —— 模板是立即求值，不经过 z3 编码 */
-  return checkCond(cond, resolve, { z3Encodable: false }).map(describeCondIssue);
+  /*
+   * 类型诊断与语义诊断都要收集 —— 两者都是「条件的问题」，
+   * 不能因为一个是「推不出类型」就丢掉另一个。
+   */
+  const typeIssues: { pos: Pos; message: string; hint?: string }[] = [];
+
+  const semantic = checkCondExpr(parsed.expr, {
+    typeOf: (e) => exprType(e, {}, ctx, aliases, typeIssues),
+  });
+
+  return [
+    ...typeIssues.map((i) => ({ message: i.message, ...(i.hint ? { hint: i.hint } : {}) })),
+    ...semantic.map((i) => ({ message: i.message, ...(i.hint ? { hint: i.hint } : {}) })),
+  ];
 }
+
 
 function describeCondIssue(i: CondIssue): { message: string; hint?: string } {
   switch (i.kind) {
