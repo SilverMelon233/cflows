@@ -61,7 +61,6 @@ import type {
   FailStmt,
   FlowFile,
   IfStmt,
-  InputStmt,
   Pos,
   Stmt,
   TypeExpr,
@@ -323,14 +322,11 @@ class Checker {
    */
   private collectStmt(s: Stmt): void {
     switch (s.kind) {
-      case "input":
-        this.collectInput(s);
-        return;
       case "assign":
         this.collectAssign(s);
         return;
       case "if":
-        for (const b of s.branches) for (const x of b.body) this.collectStmt(x);
+        this.collectStmt(s.body);
         return;
       case "fail":
         /* fail 不产出字段 */
@@ -343,51 +339,6 @@ class Checker {
         this.macros.set(s.name, { name: s.name, params: s.params, body: s.body });
         return;
     }
-  }
-
-  private collectInput(s: InputStmt): void {
-    if (!this.contract) {
-      this.err(s.pos, `场景没有输入契约，无法确定 ${s.field} 的类型`);
-      return;
-    }
-
-    /*
-     * ## 两种 input 语义
-     *
-     * 场景有一个 `inputKey`（如 `input.history`）—— 它是「整个请求体
-     * 挂到哪个 world 字段」。所以最常见的写法是：
-     *
-     *     input request.history        ← body 整体 → world 的 request.history
-     *                                     类型 = 契约的 input 根
-     *
-     * 显式指定 body 路径时（`input request.students = students`）才是
-     * 「从 body 里取某个子字段」：
-     *
-     *     input request.students = students   ← body.students → request.students
-     *
-     * 两者的区别：**没有 bodyPath 且字段名等于 inputKey** 时用整个契约。
-     */
-    const isWholeBody = s.bodyPath === undefined && s.field === this.inputKey;
-
-    if (isWholeBody) {
-      this.declare(s.field, this.contract.input, s.pos);
-      return;
-    }
-
-    /* 否则按 body 路径查子字段 */
-    const bodyPath = s.bodyPath ?? s.field.replace(/^request\./, "");
-    const t = typeAtPath(this.contract.input, bodyPath);
-    if (!t) {
-      this.err(
-        s.pos,
-        `请求体里没有字段 ${bodyPath}`,
-        `input 有两种用法：\n` +
-          `    input ${this.inputKey}                 （整个请求体）\n` +
-          `    input request.stuId = stuId           （body 的子字段）`,
-      );
-      return;
-    }
-    this.declare(s.field, t, s.pos);
   }
 
   /**
@@ -688,18 +639,72 @@ class Checker {
 
   /* ── 第二遍：校验读取 ── */
 
+  /**
+   * **一条语句最多一个「外部操作」**。
+   *
+   * ## 什么叫外部操作
+   *
+   * 会产生**独立节点**、有外部副作用（调模型 / 调外部服务 / 渲染大纲）
+   * 的那几种：
+   *
+   *   `llm.text(...)` / `llm.object(...)`   花钱的模型调用
+   *   `prompt \`...\``                       一个 prompt 节点
+   *   注册函数 `kb.search(...)` 等            一行节点，一次外部 IO
+   *
+   * 内建函数（`len` / `trim` / `join` …）与 helper **不算** —— 它们是纯
+   * 值变换，不产生节点、不做 IO，嵌多少层都无所谓。
+   *
+   * ## 为什么必须限制
+   *
+   * 一个节点只能表达**一次**操作。`a = f(g(x))` 里 `f` 和 `g` 各是一个
+   * 节点，但赋值语句只有一个目标 —— lower 只能挑一个，另一个静默消失。
+   *
+   * 这不是理论问题：`output.reply = llm.text(user=llm.text(user=...))`
+   * 曾经能编译通过，**内层 llm 被整个丢掉**，运行期少调一次模型却看不
+   * 出任何异常。
+   *
+   * 所以在这里**明确禁止**，让每个外部操作都写成独立语句、各自占一个节点：
+   *
+   * ```text
+   * t1 = kb.search(query=q);         ← 节点 1
+   * output.reply = llm.text(user=t1); ← 节点 2
+   * ```
+   */
+  private verifyOneWorker(s: Stmt): void {
+    const value =
+      s.kind === "assign" ? s.value : s.kind === "if" ? null : null;
+    if (!value) return;
+    /* 布尔表达式不是 worker，里面也不可能藏 llm（条件不允许调用） */
+    if (isBoolExpr(value)) return;
+
+    const workers = collectWorkers(value);
+    if (workers.length <= 1) return;
+
+    const first = workers[0]!;
+    const extra = workers[1]!;
+    this.err(
+      extra.pos,
+      `一条语句只能有一个「外部操作」，这里出现了 ${workers.length} 个：${workers.map((w) => w.name).join("、")}`,
+      `\`${first.name}\` 与 \`${extra.name}\` 各需要一个节点，但一条赋值语句只能产出一个节点。\n` +
+        `拆成两条语句，用中间字段串起来：\n` +
+        `    t = ${first.name}(...);\n` +
+        `    output.x = ${extra.name}(... = t);`,
+    );
+  }
+
   private verifyStmt(s: Stmt): void {
     switch (s.kind) {
-      case "input":
-        return;
       case "assign":
+        this.verifyOneWorker(s);
         this.verifyAssign(s);
         return;
       case "if":
-        for (const b of s.branches) {
-          if (b.cond) this.verifyCond(b.cond);
-          for (const x of b.body) this.verifyStmt(x);
-        }
+        this.verifyCond(s.cond);
+        /*
+         * 体也要查「一个外部操作」—— `if c: a = f(g(x))` 一样会丢节点。
+         * （verifyStmt 递归下去会再调一次，这里不重复查。）
+         */
+        this.verifyStmt(s.body);
         return;
       case "fail":
         this.verifyFail(s);
@@ -985,10 +990,46 @@ class Checker {
    * 函数走注册表的 `inputs`，helper 走 `helperTypeOf`。
    */
   private verifyCall(v: Extract<Expr, { kind: "call" }>): void {
-    /* llm.* 是内建形态，参数不做函数签名校验（只需内部表达式合法） */
+    /*
+     * `llm.*` —— **实参必须是字段引用**。
+     *
+     * ## 为什么
+     *
+     * lower 里 llm 节点的 `from` 是从实参**取字段名**（`argField`）：
+     *
+     *     from: { user_prompt: argField(v, "user") }
+     *
+     * 实参不是字段时它返回 `""`，于是 `user_prompt: ""` —— **静默变成
+     * 空 prompt**，而不是报错。早先 `llm.text(user=llm.text(...))` 能通过
+     * 编译，内层整个消失。
+     *
+     * 所以这里强制：值类实参只能是字段引用。要传计算结果，先赋给字段：
+     *
+     *     t = trim(input.text);
+     *     output.reply = llm.text(profile="main", user=t);
+     *
+     * ## 例外
+     *
+     *   `returns=`   类型表达式，不是值
+     *   `profile=` / `model=` 等  字符串字面量，由 llmSlots 读取
+     */
     if (v.fn.startsWith("llm.")) {
       for (const a of v.args) {
         if (a.name === "returns") continue; /* 类型表达式，不是值 */
+        if (LLM_SLOT_ARGS.has(a.name)) {
+          this.verifyExpr(a.value);
+          continue;
+        }
+        if (a.value.kind !== "field") {
+          this.err(
+            a.value.pos,
+            `${v.fn} 的参数 ${a.name} 必须是字段引用，不能是${describeExpr(a.value)}`,
+            `llm 调用只接受字段作为输入 —— 它的节点必须能说清「从哪个字段读」。\n` +
+              `先把结果赋给一个字段：\n` +
+              `    t = ${a.name === "user" ? "trim(input.text)" : "..."};\n` +
+              `    output.x = ${v.fn}(profile=..., ${a.name}=t);`,
+          );
+        }
         this.verifyExpr(a.value);
       }
       return;
@@ -1218,5 +1259,143 @@ function describeCondIssue(i: CondIssue): { message: string; hint?: string } {
       return {
         message: `字面量 ${i.literal} 不在 ${i.field} 的取值范围内（只允许 ${i.allowed.join(" / ")}）`,
       };
+  }
+}
+
+/* ══════════════ 外部操作识别 ══════════════ */
+
+/** 一个会产生节点 / 做外部 IO 的调用。 */
+interface WorkerCall {
+  readonly name: string;
+  readonly pos: Pos;
+}
+
+/**
+ * 收集表达式里所有「外部操作」（见 `verifyOneWorker`）。
+ *
+ * 判定：
+ *
+ *   llm.*                    外部（模型调用）
+ *   prompt 模板               外部（一个 prompt 节点）
+ *   注册函数                  外部（一次外部 IO）
+ *   内建函数 / helper          不是 —— 继续递归进它的实参即可
+ *
+ * 模板内部的 `${...}` **不展开**：prompt 是另一门语言，里面的表达式由
+ * 模板检查器单独负责，flow 的「一条语句一个外部操作」不适用于模板正文
+ * （模板里也不可能出现 llm 调用 —— 那没有执行语义）。
+ */
+function collectWorkers(e: Expr, out: WorkerCall[] = []): WorkerCall[] {
+  if (!e || typeof e !== "object") return out;
+
+  switch (e.kind) {
+    case "template":
+      out.push({ name: "prompt", pos: e.pos });
+      return out;
+
+    case "call": {
+      /* 内建函数与 helper 是纯值变换，递归实参即可 */
+      const isBuiltin = getBuiltinFn(e.fn) !== undefined;
+      const isHelper = helperTypeOf(e.fn) !== undefined || helperTypesAll().has(e.fn);
+      const isRegistered = getFunction(e.fn) !== undefined;
+
+      if (!isBuiltin && !isHelper && (isRegistered || e.fn.startsWith("llm."))) {
+        out.push({ name: e.fn, pos: e.pos });
+      }
+      for (const a of e.args) {
+        /* `returns=` 是**类型表达式**，不是值 —— 别递归进去 */
+        if (a.name === "returns") continue;
+        collectWorkers(a.value, out);
+      }
+      return out;
+    }
+
+    case "arith":
+    case "concat":
+      collectWorkers(e.left, out);
+      collectWorkers(e.right, out);
+      return out;
+
+    case "index":
+      collectWorkers(e.target, out);
+      collectWorkers(e.index, out);
+      return out;
+
+    case "slice":
+      collectWorkers(e.target, out);
+      if (e.start) collectWorkers(e.start, out);
+      if (e.end) collectWorkers(e.end, out);
+      return out;
+
+    case "attr":
+      collectWorkers(e.target, out);
+      return out;
+
+    case "not":
+      collectWorkers(e.inner, out);
+      return out;
+
+    case "and":
+    case "or":
+      for (const it of e.items) collectWorkers(it, out);
+      return out;
+
+    case "array":
+      for (const it of e.items) collectWorkers(it, out);
+      return out;
+
+    case "object":
+      /* 注意：`llm.object` 的 `returns=` 是**类型表达式**，不是值 —— 由
+       * verifyCall 跳过，不会走到这里。这里只处理真正的对象字面量。 */
+      for (const f of (e as { fields?: readonly { value: Expr }[] }).fields ?? []) {
+        collectWorkers(f.value, out);
+      }
+      return out;
+
+    default:
+      return out;
+  }
+}
+
+/* ══════════════ llm 参数分类 ══════════════ */
+
+/**
+ * `llm.*` 里**不走节点输入**的参数（值是字面量/表达式，不是字段源）。
+ *
+ * 这些由 lower 的 `llmSlots()` 直接读取，不需要「从哪个字段读」。
+ */
+const LLM_SLOT_ARGS = new Set([
+  "profile",
+  "model",
+  "fallbackModel",
+  "temperature",
+  "maxRetries",
+  "timeoutMs",
+]);
+
+/** 给报错用的表达式简述。 */
+function describeExpr(e: Expr): string {
+  switch (e.kind) {
+    case "string":
+      return "字符串字面量";
+    case "number":
+      return "数字字面量";
+    case "bool":
+      return "布尔字面量";
+    case "null":
+      return "null";
+    case "call":
+      return `函数调用 ${e.fn}(...)`;
+    case "template":
+      return "prompt 模板";
+    case "arith":
+      return "算术表达式";
+    case "concat":
+      return "拼接表达式";
+    case "array":
+      return "数组";
+    case "object":
+      return "对象字面量";
+    default:
+      return "表达式";
   }
 }

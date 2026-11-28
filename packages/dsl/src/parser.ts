@@ -30,7 +30,6 @@ import type {
   FailStmt,
   FlowFile,
   IfStmt,
-  InputStmt,
   Pos,
   Stmt,
   TypeExpr,
@@ -159,9 +158,6 @@ class FlowParser extends EmbeddedActionsParser {
      *   input . <ident>         → 路径赋值
      *   input . <ident> = ...   → 路径赋值
      */
-    if (isKw(this.LA(1), "input") && !isPunct(this.LA(2), "Dot")) {
-      return this.subTyped<InputStmt>(this.inputStmt);
-    }
     if (isKw(this.LA(1), "helper")) return this.subTyped<HelperStmt>(this.helperStmt);
     if (isKw(this.LA(1), "if")) return this.subTyped<IfStmt>(this.ifStmt);
     if (isKw(this.LA(1), "fail")) return this.subTyped<FailStmt>(this.failStmt);
@@ -215,72 +211,44 @@ class FlowParser extends EmbeddedActionsParser {
     return { kind: "helper", name: nameTok.image, params, body, pos: posOf(start) };
   });
 
-  /**
-   * `input request.history = history;`
-   *
-   * 右侧可选（省略表示同名）。
-   */
-  private inputStmt = this.RULE("inputStmt", (): InputStmt => {
-    const start = this.CONSUME(IdentTok);
-    /* `input` 是关键字，已被 CONSUME1 吃掉；这里校验它确实是 input */
-    const field = this.parsePath();
-    let bodyPath: string | undefined;
-    if (this.LA(1).tokenType.name === "Assign") {
-      this.CONSUME(AssignTok);
-      bodyPath = this.parsePath();
-    }
-    this.consumeSemicolon();
-    return {
-      kind: "input",
-      field,
-      ...(bodyPath !== undefined ? { bodyPath } : {}),
-      pos: posOf(start),
-    };
-  });
-
+  
   /**
    * `if cond { ... } else if cond { ... } else { ... }`
    */
+  /**
+   * `if cond: stmt` —— 单语句、无 else。
+   *
+   * ## 为什么没有大括号、没有 else
+   *
+   * 一个 `if` 只管**一条**语句，这样 AST 是平的、图是链式的、编辑器点
+   * 一个 if 就编辑那一条。要表达「两个分支」就写两条独立 if，条件里
+   * 自己取反：
+   *
+   * ```text
+   * if input.kind == "a": output.text = prompt `A`;
+   * if !(input.kind == "a"): output.text = prompt `B`;
+   * ```
+   *
+   * ## 体不可能是 if
+   *
+   * 禁止 `if a: if b: stmt` —— 那样「单语句」就不彻底了，而且等价写法
+   * 是 `if a && b: stmt`（lower 本来就合并成 `all(a, b)`）。这里在解析
+   * 时直接报错，而不是悄悄接受。
+   */
   private ifStmt = this.RULE("ifStmt", (): IfStmt => {
     const start = this.CONSUME(IdentTok);
-    const branches: IfStmt["branches"][number][] = [];
+    const cond = this.subTyped<CondExpr>(this.condExpr);
+    this.CONSUME(ColonTok);
 
-    /* 第一个分支：if cond { ... } */
-    const cond1 = this.subTyped<CondExpr>(this.condExpr);
-    const body1 = this.subTyped<Stmt[]>(this.block);
-    branches.push({ cond: cond1, body: body1, pos: posOf(start) });
-
-    /* 后续：else if ... / else */
-    while (isKw(this.LA(1), "else")) {
-      const elseTok = this.CONSUME2(IdentTok);
-      if (isKw(this.LA(1), "if")) {
-        this.CONSUME3(IdentTok); /* if */
-        const c = this.subTyped<CondExpr>(this.condExpr);
-        const b = this.subTyped<Stmt[]>(this.block);
-        branches.push({ cond: c, body: b, pos: posOf(elseTok) });
-      } else {
-        const b = this.subTyped<Stmt[]>(this.block);
-        branches.push({ body: b, pos: posOf(elseTok) });
-        break; /* else 之后不能再有分支 */
-      }
+    if (isKw(this.LA(1), "if")) {
+      this.addParseError(
+        "if 后面只能接一条普通语句，不能再接 if",
+        this.LA(1),
+      );
     }
 
-    return { kind: "if", branches, pos: posOf(start) };
-  });
-
-  /** `{ stmt; stmt; }` */
-  private block = this.RULE("block", (): Stmt[] => {
-    this.CONSUME(LBraceTok);
-    const stmts: Stmt[] = [];
-    while (!isPunct(this.LA(1), "RBrace") && !this.isAtEnd()) {
-      if (isPunct(this.LA(1), "Semicolon")) {
-        this.CONSUME(SemicolonTok);
-        continue;
-      }
-      stmts.push(this.subTyped<Stmt>(this.statement));
-    }
-    this.CONSUME(RBraceTok);
-    return stmts;
+    const body = this.subTyped<Stmt>(this.statement);
+    return { kind: "if", cond, body, pos: posOf(start) };
   });
 
   /**

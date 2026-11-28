@@ -69,7 +69,9 @@ function roundtrip(src: string): string {
 
 test("真实语法：enum 类型用 enum(...) 形式", () => {
   const emitted = roundtrip(`
-pl = llm.object(profile="p", system=prompt \`s\`, user=prompt \`u\`, returns={
+s0 = prompt \`s\`;
+u0 = prompt \`u\`;
+pl = llm.object(profile="p", system=s0, user=u0, returns={
     type: enum("a", "b"),
     tags: [enum("x", "y")],
 });
@@ -81,7 +83,9 @@ output.text = prompt \`\${pl.type}\`;
 
 test("真实语法：可空容器类型 [str]? 的 ? 不能丢", () => {
   const emitted = roundtrip(`
-pl = llm.object(profile="p", system=prompt \`s\`, user=prompt \`u\`, returns={
+s0 = prompt \`s\`;
+u0 = prompt \`u\`;
+pl = llm.object(profile="p", system=s0, user=u0, returns={
     list: [str]?,
     nested: {a: str}?,
     s: str?,
@@ -93,7 +97,9 @@ output.text = prompt \`\${pl.s}\`;
 
 test("真实语法：llm.object 的 returns 是类型语法不是表达式", () => {
   const emitted = roundtrip(`
-pl = llm.object(profile="judge", system=prompt \`s\`, user=prompt \`u\`, returns={
+s0 = prompt \`s\`;
+u0 = prompt \`u\`;
+pl = llm.object(profile="judge", system=s0, user=u0, returns={
     blocked: bool,
     reason: str,
     tiers: [{name: str, rule: str}]?,

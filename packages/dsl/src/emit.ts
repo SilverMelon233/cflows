@@ -39,7 +39,6 @@ import type {
   FlowFile,
   HelperStmt,
   IfStmt,
-  InputStmt,
   Pos,
   Stmt,
 } from "./ast.js";
@@ -342,12 +341,6 @@ function stmt(s: Stmt, depth: number, ctx: EmitCtx): string[] {
   const out: string[] = [];
 
   switch (s.kind) {
-    case "input": {
-      if (ctx.comments) out.push(`${pad}# 把请求体挂到 ${s.field}`);
-      const body = s.bodyPath && s.bodyPath !== s.field ? s.bodyPath : "";
-      out.push(`${pad}input ${s.field}${body ? ` ${body}` : ""};`);
-      return out;
-    }
 
     case "helper": {
       if (ctx.comments) out.push(`${pad}# 模板宏：${s.name}(${s.params.join(", ")})`);
@@ -380,35 +373,27 @@ function templateMacroBody(body: string): string {
 }
 
 /**
- * `if / else if / else` —— 直接用 `branches` 还原，不需要任何推断。
+ * `if cond: stmt` —— 单行输出。
+ *
+ * 没有分支列表、没有大括号：一个 if 只带一条语句，直接写在同一行。
+ * 语句本身如果再展开成多行（比如带大段 prompt 正文的赋值），`stmt`
+ * 会给出多行数组，这里只把**第一行**接在 `if ... :` 之后，其余行
+ * 保持缩进跟下去。
  */
 function ifStmt(s: IfStmt, depth: number, ctx: EmitCtx, pad: string): string[] {
-  const out: string[] = [];
+  const inner = stmt(s.body, depth + 1, ctx);
 
-  s.branches.forEach((b, i) => {
-    /*
-     * 首个分支是 `if`，后续带条件的是 `else if`，不带条件的是 `else`。
-     *
-     * 输出风格：`} else {` 与上一分支的闭合括号**同一行** —— 这是
-     * `.flow` 里通行的写法，也更接近手写源码。
-     */
-    if (i === 0) {
-      out.push(`${pad}if ${expr(b.cond!)} {`);
-    } else if (b.cond !== undefined) {
-      out.push(`${pad}} else if ${expr(b.cond)} {`);
-    } else {
-      out.push(`${pad}} else {`);
-    }
+  /* 语句为空（不该发生）时至少给出冒号 */
+  if (inner.length === 0) return [`${pad}if ${expr(s.cond)}: ;`];
 
-    for (const inner of b.body) {
-      out.push(...stmt(inner, depth + 1, ctx));
-    }
-  });
-
-  /* 闭合最后一个分支 */
-  out.push(`${pad}}`);
-
-  return out;
+  const [first, ...rest] = inner;
+  /*
+   * 第一行去掉它自己的缩进 —— 它现在跟在 `if ...: ` 后面，
+   * 缩进由外层 `pad` 决定。用 trimStart 而不是按 indent 长度切，
+   * 因为 indent 是可配置的。
+   */
+  const head = first!.trimStart();
+  return [`${pad}if ${expr(s.cond)}: ${head}`, ...rest];
 }
 
 /* ══════════════ 入口 ══════════════ */

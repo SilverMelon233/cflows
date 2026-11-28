@@ -391,7 +391,6 @@ export function nonNullOf(e: Expr): boolean {
 /* ══════════════ 语句 ══════════════ */
 
 export type Stmt =
-  | InputStmt
   | HelperStmt
   | AssignStmt
   | IfStmt
@@ -430,17 +429,6 @@ export interface HelperStmt extends Node {
   readonly body: string;
 }
 
-/**
- * `input request.history = history;`
- *
- * 右侧省略表示同名。
- */
-export interface InputStmt extends Node {
-  readonly kind: "input";
-  readonly field: string;
-  /** 请求体路径；undefined 表示与 field 同名。 */
-  readonly bodyPath?: string;
-}
 
 /**
  * 赋值语句 —— `.flow` 里几乎一切都是它。
@@ -462,16 +450,45 @@ export interface AssignStmt extends Node {
 }
 
 /**
- * `if cond { ... } else if cond { ... } else { ... }`
+ * `if cond: stmt` —— **单语句、无 else**。
+ *
+ * ## 为什么砍掉 else / else if / 块体
+ *
+ * 早先是 `if c { a; b; } else if c2 { ... } else { ... }`，一个 `if`
+ * 挂一棵多分支树。那让 AST、图、编辑器都必须处理「N 个分支 × M 条语句」
+ * 的二维结构 —— 语句路径要写成 `"5.1.0"`，图上要画分支分组框。
+ *
+ * 现在：**一个 `if` 只管一条语句，不关心别人**。等价写法是再写一条
+ * 独立 `if`，条件里自己取反：
+ *
+ * ```text
+ * if input.kind == "a": output.text = prompt `A`;
+ * if !(input.kind == "a"): output.text = prompt `B`;
+ * ```
+ *
+ * 这样 AST 是平的，图是链式的，编辑器点一个 if 就编辑那一条。
+ *
+ * ## 语义没有被削弱
+ *
+ * `else` 的本质是「前面所有条件都不成立」，那本来就是**可以用条件表达
+ * 的**（`!c1 && !c2`）。lower 之后每个分支都变成带 `when` 的节点，
+ * `else` 只是 `when: not(any(...))` 的语法糖 —— 去掉它不损失任何表达
+ * 能力，只是把糖去掉了。
+ *
+ * 发布期的 z3 穷尽性证明**照旧成立**：它看的是 `when` 的语义，
+ * 不关心语法里有没有 `else`。
+ *
+ * ## 为什么 `body` 是单条语句而不是数组
+ *
+ * 多语句块意味着「if 是容器」。但每个节点本来就是独立执行的，
+ * 块只是书写上的分组。要表达「a 和 b 都受同一个条件控制」，
+ * 写两条 if 即可（条件重复一次），换来 AST / 图 / 编辑器的全面简化。
  */
 export interface IfStmt extends Node {
   readonly kind: "if";
-  readonly branches: readonly {
-    /** `else` 分支为 undefined。 */
-    readonly cond?: CondExpr;
-    readonly body: readonly Stmt[];
-    readonly pos: Pos;
-  }[];
+  readonly cond: CondExpr;
+  /** 受这个条件控制的那**一条**语句。 */
+  readonly body: Stmt;
 }
 
 /**

@@ -47,9 +47,7 @@ function checkCond(src: string): string[] {
 
 test("cond：内建函数不能直接进 if（len）", () => {
   const errs = checkCond(`
-if len(input.tags) > 0 {
-    output.ok = true;
-}
+if len(input.tags) > 0: output.ok = true;
 `);
   assert.ok(errs.length > 0, "应当报错");
   /* `len(x)` 是操作数（比较左侧），措辞与「整体不能当条件」不同 */
@@ -58,9 +56,7 @@ if len(input.tags) > 0 {
 
 test("cond：内建函数不能直接进 if（subsetOf）", () => {
   const errs = checkCond(`
-if subsetOf(input.tags, ["a"]) {
-    output.ok = true;
-}
+if subsetOf(input.tags, ["a"]): output.ok = true;
 `);
   assert.ok(errs.length > 0, "应当报错");
   assert.match(errs.join("\n"), /不能直接作为 if 的条件/);
@@ -68,9 +64,7 @@ if subsetOf(input.tags, ["a"]) {
 
 test("cond：报错信息给出「先赋给字段」的写法", () => {
   const parsed = parseFlow(`
-if len(input.tags) > 0 {
-    output.ok = true;
-}
+if len(input.tags) > 0: output.ok = true;
 `);
   const checked = checkFlow(parsed.file!, CONTRACT, "input");
   const hint = checked.errors[0]?.hint ?? "";
@@ -81,9 +75,7 @@ if len(input.tags) > 0 {
 
 test("cond：elementOf 的元组里不能有函数调用", () => {
   const errs = checkCond(`
-if input.s elementOf ("a", len(input.tags)) {
-    output.ok = true;
-}
+if input.s elementOf ("a", len(input.tags)): output.ok = true;
 `);
   assert.ok(errs.length > 0, "应当报错");
   assert.match(errs.join("\n"), /字面量元组里只能是字面量/);
@@ -100,9 +92,7 @@ if input.s elementOf ("a", len(input.tags)) {
  */
 test("cond：elementOf 元组混入调用不会静默产出 null 值", () => {
   const parsed = parseFlow(`
-if input.s elementOf ("a", len(input.tags)) {
-    output.ok = true;
-}
+if input.s elementOf ("a", len(input.tags)): output.ok = true;
 `);
   assert.deepEqual(parsed.errors, [], "语法本身合法");
 
@@ -127,11 +117,8 @@ if input.s elementOf ("a", len(input.tags)) {
 test("cond：字段比较照常通过", () => {
   assert.deepEqual(
     checkCond(`
-if input.n > 0 {
-    output.ok = true;
-} else {
-    output.ok = false;
-}
+if input.n > 0: output.ok = true;
+if !(input.n > 0): output.ok = false;
 `),
     [],
   );
@@ -140,11 +127,8 @@ if input.n > 0 {
 test("cond：isEmpty 一元算子照常通过", () => {
   assert.deepEqual(
     checkCond(`
-if input.tags isEmpty {
-    output.ok = true;
-} else {
-    output.ok = false;
-}
+if input.tags isEmpty: output.ok = true;
+if !(input.tags isEmpty): output.ok = false;
 `),
     [],
   );
@@ -153,11 +137,8 @@ if input.tags isEmpty {
 test("cond：elementOf 两侧都是字段/字面量照常通过", () => {
   assert.deepEqual(
     checkCond(`
-if input.s elementOf input.tags {
-    output.ok = true;
-} else {
-    output.ok = false;
-}
+if input.s elementOf input.tags: output.ok = true;
+if !(input.s elementOf input.tags): output.ok = false;
 `),
     [],
   );

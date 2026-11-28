@@ -226,9 +226,7 @@ export function tokenize(source: string): {
  */
 export const KEYWORDS = new Set([
   /* 语句 */
-  "input",
   "if",
-  "else",
   "fail",
   /* 表达式前缀 */
   "prompt",

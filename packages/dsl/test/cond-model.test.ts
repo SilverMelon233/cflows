@@ -104,11 +104,8 @@ test("模板条件：非 bool 表达式被拒", () => {
 
 test("flow if：函数调用不能做条件", () => {
   const errs = checkErr(`
-if len(input.tags) > 0 {
-    output.ok = true;
-} else {
-    output.ok = false;
-}
+if len(input.tags) > 0: output.ok = true;
+if !(len(input.tags) > 0): output.ok = false;
 `);
   assert.ok(errs.length > 0, "应当报错");
   assert.match(errs.join("\n"), /不能直接用这种表达式/);
@@ -116,11 +113,8 @@ if len(input.tags) > 0 {
 
 test("flow if：内建函数整体做条件也不能", () => {
   const errs = checkErr(`
-if subsetOf(input.tags, ["a"]) {
-    output.ok = true;
-} else {
-    output.ok = false;
-}
+if subsetOf(input.tags, ["a"]): output.ok = true;
+if !(subsetOf(input.tags, ["a"])): output.ok = false;
 `);
   assert.ok(errs.length > 0, "应当报错");
   assert.match(errs.join("\n"), /不能直接作为 if 的条件/);
@@ -128,11 +122,8 @@ if subsetOf(input.tags, ["a"]) {
 
 test("flow if：算术比较虽然能解析，但不能进 Cond", () => {
   const errs = checkErr(`
-if input.n + input.m > 5 {
-    output.ok = true;
-} else {
-    output.ok = false;
-}
+if input.n + input.m > 5: output.ok = true;
+if !(input.n + input.m > 5): output.ok = false;
 `);
   assert.ok(errs.length > 0, "算术结果没有 Cond 形态");
 });
@@ -149,7 +140,7 @@ const VALID_FLOW_CONDS = [
 
 for (const [cond, label] of VALID_FLOW_CONDS) {
   test(`flow if 合法：${label}`, () => {
-    const src = `${cond} {\n    output.ok = true;\n} else {\n    output.ok = false;\n}`;
+    const src = `${cond}: output.ok = true;`;
     assert.deepEqual(parseErr(src), [], "应当能解析");
     assert.deepEqual(checkErr(src), [], "应当通过检查");
   });

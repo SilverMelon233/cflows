@@ -117,11 +117,8 @@ function deps() {
 test("集成：input → 条件 → output 全链路", async () => {
   const flow = compile(`
 
-if input.score > 60 {
-    output.label = "pass";
-} else {
-    output.label = "fail";
-}
+if input.score > 60: output.label = "pass";
+if !(input.score > 60): output.label = "fail";
 `);
 
   /* 高分 */
@@ -138,11 +135,8 @@ if input.score > 60 {
 test("集成：条件分支互斥 —— 每次都只有一个分支执行", async () => {
   const flow = compile(`
 
-if input.score >= 60 {
-    output.label = "hi";
-} else {
-    output.label = "lo";
-}
+if input.score >= 60: output.label = "hi";
+if !(input.score >= 60): output.label = "lo";
 `);
   const r = await run(flow, { input: { score: 60, name: "x" } });
   assert.ok(r.isOk());
@@ -180,11 +174,8 @@ output.label = prompt '''\u0024{if input.score > 50}high\u0024{else}low\u0024{en
 test("集成：z3 证明通过 —— 分支互斥且穷尽", async () => {
   const parsed = parseFlow(`
 
-if input.score > 60 {
-    output.label = "pass";
-} else {
-    output.label = "fail";
-}
+if input.score > 60: output.label = "pass";
+if !(input.score > 60): output.label = "fail";
 `);
   const checked = checkFlow(parsed.file!, CONTRACT, "input");
   const lowered = lowerFlow(parsed.file!, { name: "t", checked });
@@ -195,9 +186,7 @@ if input.score > 60 {
 test("集成：z3 抓到「分支不穷尽」—— 缺 else 时拒绝", async () => {
   const parsed = parseFlow(`
 
-if input.score > 60 {
-    output.label = "pass";
-}
+if input.score > 60: output.label = "pass";
 `);
   const checked = checkFlow(parsed.file!, CONTRACT, "input");
   const lowered = lowerFlow(parsed.file!, { name: "t", checked });

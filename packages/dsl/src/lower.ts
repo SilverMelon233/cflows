@@ -39,7 +39,6 @@ import type {
   FailStmt,
   FlowFile,
   IfStmt,
-  InputStmt,
   Stmt,
   TypeExpr,
 } from "./ast.js";
@@ -177,9 +176,6 @@ class Lowerer {
   /** 把一个语句（在条件 cond 下）展开成节点。 */
   private lowerStmt(s: Stmt, when: Cond | undefined): void {
     switch (s.kind) {
-      case "input":
-        this.lowerInput(s, when);
-        return;
       case "assign":
         this.lowerAssign(s, when);
         return;
@@ -200,55 +196,31 @@ class Lowerer {
   }
 
   /**
-   * `input` 语句**不产生节点**。
+   * `if cond: stmt` —— 把条件并进这一条语句的 when。
    *
-   * ## 为什么
+   * ## 为什么不再有「else 的条件取反」
    *
-   * `input` 是**抽象**：整个请求体就是 world 里的 `input` 字段，由宿主
-   * 在 dispatch 时注入（`seeds`）。`.flow` 里直接读 `input.xxx.yyy` 即可，
-   * 不需要任何「接线」语句。
+   * 早先是 `if c1 {} else if c2 {} else {}`，lower 需要累积前面所有
+   * 分支条件、给 `else` 合出 `not(c1 or c2)`。
    *
-   * 早期版本把它 lower 成 `request` 节点（从 body 逐字段取值），那让
-   * `.flow` 作者被迫写一堆样板：
+   * 现在每个 `if` 都**独立**，不关心别的 `if` 写了什么 —— 想表达
+   * 「否则」就在条件里自己否定：
    *
-   *     input request.history;
-   *     input request.students = students;
-   *     input request.businessType = businessType;
+   * ```text
+   * if input.kind == "a": ...
+   * if !(input.kind elementOf ("a")): ...
+   * ```
    *
-   * 现在这些全都不需要 —— 引擎直接给 world 一个 `input` 字段，
-   * 类型来自契约的 `input` 根。
+   * 这样 lower 不需要跨分支状态，「一个 if → 一个 when」是纯局部的。
    *
-   * `input` 语句仍保留语法位置，用于**显式校验**（类型检查会核对
-   * 契约里确实有这个路径），但它不产生任何运行时结构。
-   */
-  private lowerInput(_s: InputStmt, _when: Cond | undefined): void {
-    /* 无节点 */
-  }
-
-  /**
-   * `if` 块：把条件合并进每个子语句的 when，再递归展开。
+   * ## 嵌套 if
    *
-   * `else` 分支的条件是**前面所有分支条件取反的合取**：
-   *
-   *   if c1 {} else if c2 {} else {}
-   *   → 第三个分支 when = not(c1 or c2)
+   * 语法上禁止（parser 报错），但 lower 仍然合并外层条件 —— 万一
+   * 构造出嵌套 AST（测试、程序化生成），语义仍是 `all(outer, inner)`。
    */
   private lowerIf(s: IfStmt, outer: Cond | undefined): void {
-    const negated: Cond[] = [];
-
-    for (const branch of s.branches) {
-      if (branch.cond) {
-        const own = this.toCond(branch.cond);
-        const combined = combine(outer, own);
-        for (const x of branch.body) this.lowerStmt(x, combined);
-        negated.push(own);
-      } else {
-        /* else：前面所有条件的否定 */
-        const own = negationOf(negated);
-        const combined = combine(outer, own);
-        for (const x of branch.body) this.lowerStmt(x, combined);
-      }
-    }
+    const own = this.toCond(s.cond);
+    this.lowerStmt(s.body, combine(outer, own));
   }
 
   private lowerFail(s: FailStmt, when: Cond | undefined): void {
@@ -787,13 +759,6 @@ function flipOp(op: "eq" | "ne" | "gt" | "gte" | "lt" | "lte"): "eq" | "ne" | "g
 function combine(outer: Cond | undefined, inner: Cond): Cond {
   if (!outer) return inner;
   return { all: [outer, inner] };
-}
-
-/** `not(c1 or c2 or ...)`。 */
-function negationOf(conds: readonly Cond[]): Cond {
-  if (conds.length === 0) return { field: "__alwaysTrue", op: "eq", value: true };
-  if (conds.length === 1) return { not: conds[0]! };
-  return { not: { any: [...conds] } };
 }
 
 /** 调用的某个参数取字段引用。 */

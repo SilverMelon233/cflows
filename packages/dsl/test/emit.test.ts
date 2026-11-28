@@ -94,37 +94,33 @@ function assertEquivalent(src: string): string {
 
 /* ══════════════ 一、if / else if / else ══════════════ */
 
-test("往返：if / else if / else 保留分支结构", () => {
+/**
+ * `if cond: stmt` —— 单语句、无 else。
+ *
+ * 多档选择用「独立 if + 条件取反」表达，末档可用 `elementOf` 一次排除。
+ */
+test("往返：独立 if 保持单语句形态", () => {
   const emitted = assertEquivalent(`
-if input.kind == "x" {
-    output.text = prompt \`A\`;
-} else if input.score > 90 {
-    output.text = prompt \`B\`;
-} else {
-    output.text = prompt \`C\`;
-}
+if input.kind == "x": output.text = prompt \`A\`;
+if input.score > 90: output.text = prompt \`B\`;
+if !(input.kind elementOf ("x")): output.text = prompt \`C\`;
 `);
 
-  /*
-   * **这是引入 AST 的核心理由**：生成的是真正的 `else if` / `else`，
-   * 不是「每个 when 一个独立 if 块」。
-   */
-  assert.match(emitted, /else if /, "应当生成 else if");
-  assert.match(emitted, /} else \{/, "应当生成 else");
-  assert.match(emitted, /prompt \*\*|if input\.kind == "x"/);
+  /* 不该再出现 else */
+  assert.ok(!emitted.includes("else"), `不该生成 else：\n${emitted}`);
+  assert.match(emitted, /^if input\.kind == "x": /m);
+  assert.match(emitted, /^if !\(input\.kind elementOf \("x"\)\): /m);
 });
 
-test("往返：嵌套 if", () => {
+test("往返：条件用 && 合并代替嵌套 if", () => {
+  /*
+   * 语法上禁止 `if a: if b: stmt`（parser 报错），等价写法是
+   * `if a && b: stmt` —— lower 本来就合并成 `all(a, b)`。
+   */
   assertEquivalent(`
-if input.score > 0 {
-    if input.kind == "x" {
-        output.text = prompt \`X\`;
-    } else {
-        output.text = prompt \`Y\`;
-    }
-} else {
-    output.text = prompt \`Z\`;
-}
+if input.score > 0 && input.kind == "x": output.text = prompt \`X\`;
+if input.score > 0 && !(input.kind == "x"): output.text = prompt \`Y\`;
+if !(input.score > 0): output.text = prompt \`Z\`;
 `);
 });
 
@@ -132,30 +128,19 @@ if input.score > 0 {
 
 test("往返：全部比较算子", () => {
   assertEquivalent(`
-if input.score == 1 && input.score != 2 && input.score > 3 && input.score >= 4 && input.score < 5 && input.score <= 6 {
-    output.ok = true;
-} else {
-    output.ok = false;
-}
+if input.score == 1 && input.score != 2 && input.score > 3 && input.score >= 4 && input.score < 5 && input.score <= 6: output.ok = true;
+if !(input.score == 1 && input.score != 2 && input.score > 3 && input.score >= 4 && input.score < 5 && input.score <= 6): output.ok = false;
 `);
 });
 
 test("往返：elementOf / isEmpty / 裸 bool / 否定", () => {
   assertEquivalent(`
-if input.kind elementOf ("a", "b") {
-    output.ok = true;
-} else if input.tags isEmpty {
-    output.ok = false;
-} else if input.blocked {
-    output.ok = true;
-} else if !(input.score > 10 || input.score < 0) {
-    output.ok = false;
-} else {
-    output.ok = true;
-}
+if input.kind elementOf ("a", "b"): output.ok = true;
+if !(input.kind elementOf ("a", "b")) && input.tags isEmpty: output.ok = false;
+if !(input.tags isEmpty) && input.blocked: output.ok = true;
+if !(!(input.tags isEmpty) && input.blocked) && !(input.score > 10 || input.score < 0): output.ok = false;
 `);
 });
-
 test("往返：条件里的字面量与字段比较", () => {
   /*
    * 注意：`.flow` 的条件里**不允许出现算术**（`Cond` 只装字段与字面量）。
@@ -163,11 +148,8 @@ test("往返：条件里的字面量与字段比较", () => {
    */
   assertEquivalent(`
 n = input.score * 2;
-if n > 10 {
-    output.ok = true;
-} else {
-    output.ok = false;
-}
+if n > 10: output.ok = true;
+if !(n > 10): output.ok = false;
 `);
 });
 
@@ -246,11 +228,8 @@ output.text = prompt \`x\`;
 
 test("往返：fail 两种模式", () => {
   assertEquivalent(`
-if input.blocked {
-    fail critical "被拦截了";
-} else {
-    fail retryable "可以重试";
-}
+if input.blocked: fail critical "被拦截了";
+if !(input.blocked): fail retryable "可以重试";
 `);
 });
 
@@ -278,11 +257,8 @@ test("stmtRanges：区间能覆盖全部语句且不重叠", () => {
   const p = parseFlow(`
 helper a(x) \`A\`;
 output.n = len(input.tags);
-if input.score > 0 {
-    output.ok = true;
-} else {
-    output.ok = false;
-}
+if input.score > 0: output.ok = true;
+if !(input.score > 0): output.ok = false;
 `);
   const src = emitFlow(p.file!);
   const ranges = stmtRanges(p.file!);
@@ -321,21 +297,19 @@ test("condToSource：else 的「前 N 个条件的否定」能还原", () => {
  * 的条件、改完再存回去，会变成另一种写法（多括号、少空格），diff 变脏。
  */
 test("exprToSource：与生成源码逐字一致（含条件）", () => {
-  const src = `if input.score > 90 && (input.kind == "x" || input.kind == "y") {
-  output.ok = true;
-}
+  const src = `if input.score > 90 && (input.kind == "x" || input.kind == "y"): output.ok = true;
 `;
   const p = parseFlow(src);
   assert.deepEqual(p.errors, []);
   const ifStmt = p.file!.stmts[0]!;
   assert.equal(ifStmt.kind, "if");
-  const cond = (ifStmt as { branches: { cond?: unknown }[] }).branches[0]!.cond!;
+  const cond = (ifStmt as { cond: unknown }).cond;
 
   const fromExpr = exprToSource(cond as never);
   const generated = emitFlow(p.file!);
 
   assert.ok(
-    generated.includes(`if ${fromExpr} {`),
+    generated.includes(`if ${fromExpr}: `),
     `exprToSource 应当与生成的 if 行一致：\n  exprToSource: ${fromExpr}\n  生成: ${generated}`,
   );
 });

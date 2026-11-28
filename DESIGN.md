@@ -1,6 +1,6 @@
 # cflows — 设计与拆包方案
 
-> 版本：0.9 · 状态：5 个包全部发布（0.0.25）
+> 版本：1.0 · 状态：5 个包全部发布（0.0.27）
 
 ## 一、定位
 
@@ -629,6 +629,109 @@ npm publish --workspaces
 | ✅ 13 | `use` 多文件预处理（编译期合并） | 拆分前后 prompt 逐字相同 |
 | ✅ 14 | `emitFlow`：AST → 源码（编辑层基础） | 5 份真实 flow 往返等价 |
 
-**当前版本 `0.0.25`**，5 个包全部发布。
+**当前版本 `0.0.27`**，5 个包全部发布。
 
 每个阶段独立可验证，避免一次大爆炸。
+
+---
+
+# 1.0 语言简化（0.0.27）
+
+三处破坏性简化，都为了让「语句 ↔ 节点」一一对应，从而支撑可视化编辑。
+
+## ① `if` 只带一条语句，没有 else
+
+```flow
+# 旧
+if c1 { a; b; } else if c2 { c; } else { d; }
+
+# 新
+if c1: a;
+if c1: b;
+if !(c1) && c2: c;
+if !(c1) && !(c2): d;
+```
+
+**语义没削弱**：`else` 的本质是「前面条件都不成立」，那本来就能用条件表达。
+lower 之后每个分支都是带 `when` 的节点，`else` 只是 `when: not(any(...))` 的语法糖。
+
+**z3 穷尽性证明照旧成立** —— 它看 `when` 的语义，不看语法里有没有 `else`。
+实测三种写法都通过：
+
+```text
+if f == "a"                                ✅
+if f == "b"                                ✅
+if !(f elementOf ("a","b"))                ✅   ← 末档用 elementOf 一次排除
+```
+
+第三条是关键：19 连 `else if` 展开后末档本要写 18 个 `!`，改用
+`!(f elementOf (...))` 后**一个元组搞定**，加档只需往元组里加值。
+
+`if` 体内**不能再嵌套 if**（parser 报错），等价写法是 `if a && b: stmt`。
+
+## ② `input` 语句删除
+
+```flow
+# 旧（已失效多年，不产生任何节点）
+input request.history;
+input request.students = students;
+
+# 现在：直接读 input.*
+output.x = input.history;
+```
+
+`input` 整棵树由 checker 从契约自动 seed（`env.seed("input", contract.input)`），
+从来不需要声明。这条语句只剩误导作用。
+
+## ③ 一条语句最多一个「外部操作」
+
+外部操作 = 会产生节点、有外部副作用的那几种：
+
+| 类别 | 是外部操作吗 |
+|---|---|
+| `llm.text` / `llm.object` | 是（花钱） |
+| `prompt \`...\`` | 是（一个 prompt 节点） |
+| 注册函数 `kb.search(...)` | 是（一次外部 IO） |
+| 内建函数 `len` / `trim` / `join` | **不是**（纯值变换） |
+| helper | **不是**（纯文本替换） |
+
+原因：一条赋值语句只能产出一个节点。`a = f(g(x))` 里 `f`、`g` 各是一个节点，
+但只有一个目标 —— lower 只能挑一个，**另一个静默消失**。
+
+这不是理论问题。实测这个曾经能编译：
+
+```flow
+output.reply = llm.text(profile="main", user=llm.text(profile="main", user=u));
+→ 只生成 1 个 llm 节点，内层整个丢掉，运行期少调一次模型
+```
+
+现在两条规则拦住它：
+
+1. `verifyOneWorker` —— 一条语句里外部操作超过 1 个直接报错
+2. `llm.*` 的实参**必须是字段引用** —— 因为 lower 的 `argField` 拿不到字段时
+   返回 `""`，会静默产出空 prompt
+
+正确写法是拆成两条语句：
+
+```flow
+t = kb.search(query=q);
+output.reply = llm.text(profile="main", user=t);
+```
+
+## prompt 是另一门语言
+
+以上限制**不进入 prompt 正文**。模板里的 `${...}` 由模板检查器单独负责，
+`${trim(join(x, ","))}` 照常可以嵌套 —— 那是立即求值，不产生节点。
+
+## 附：语句 ↔ 节点不变量
+
+```text
+赋值（assign）    恰好 1 个 worker 节点
+fail              恰好 1 个 fail 节点
+helper 定义       恰好 0 个节点
+if                0 个（条件压到底下那条语句上）
+
+外加整份 flow 至多 1 个 output 汇聚节点（全局，不属于任何语句）
+```
+
+固化在 `packages/dsl/test/stmt-node-invariant.test.ts`（14 条）。
