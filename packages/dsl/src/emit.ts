@@ -50,8 +50,13 @@ export interface EmitOptions {
   /**
    * 是否输出生成的注释。
    *
-   * 默认 **true** —— 生成的源码里每条语句带一句说明，不然几千行 prompt
-   * 中间夹着结构，读的人分不清哪是哪。
+   * 默认 **false** —— 生成的源码**不含任何注释**。
+   *
+   * 理由：注释是人的表达，机器生成的注释（`# output.text ← 表达式`）
+   * 只是噪音 —— 每行都有一句，读起来反而更乱，而且会随生成器改动而变化，
+   * 让 diff 变脏。
+   *
+   * 需要时（调试、文档）显式传 `comments: true`。
    */
   readonly comments?: boolean;
   /** 缩进（默认两空格）。 */
@@ -416,7 +421,7 @@ function ifStmt(s: IfStmt, depth: number, ctx: EmitCtx, pad: string): string[] {
 export function emitFlow(file: FlowFile, options: EmitOptions = {}): string {
   const ctx: EmitCtx = {
     indent: options.indent ?? "  ",
-    comments: options.comments ?? true,
+    comments: options.comments ?? false,
   };
 
   const blocks: string[] = [];
@@ -443,7 +448,7 @@ export function stmtRanges(
 ): { index: number; start: number; end: number }[] {
   const ctx: EmitCtx = {
     indent: options.indent ?? "  ",
-    comments: options.comments ?? true,
+    comments: options.comments ?? false,
   };
 
   const out: { index: number; start: number; end: number }[] = [];

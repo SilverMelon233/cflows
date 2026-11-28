@@ -256,13 +256,20 @@ if input.blocked {
 
 /* ══════════════ 七、注释 ══════════════ */
 
-test("生成注释：默认开启、可关闭", () => {
+/**
+ * **默认不生成注释。**
+ *
+ * 机器生成的注释（`# output.text ← 表达式`）是噪音：每行一句，读起来
+ * 更乱，而且会随生成器改动让 diff 变脏。需要时显式开。
+ */
+test("生成注释：默认关闭、可显式开启", () => {
   const p = parseFlow(`output.ok = true;\n`);
-  const withComments = emitFlow(p.file!);
-  assert.match(withComments, /^#/m, "默认应当生成注释");
 
-  const without = emitFlow(p.file!, { comments: false });
-  assert.ok(!without.includes("#"), "关闭后不该有注释");
+  const dflt = emitFlow(p.file!);
+  assert.ok(!dflt.includes("#"), `默认不该有注释：\n${dflt}`);
+
+  const withComments = emitFlow(p.file!, { comments: true });
+  assert.match(withComments, /^#/m, "显式开启后应当有注释");
 });
 
 /* ══════════════ 八、pos 区间 ══════════════ */
