@@ -412,6 +412,29 @@ export class TypeEnv {
   }
 
   /**
+   * 找出类型表里**仍含未绑定变量**的字段。
+   *
+   * ## 为什么必须有这一步
+   *
+   * `finalize` 对 `array<?1>` 是「保留」的（外层形状已知，元素待定），
+   * 好让 `x = []; x ++ [1]` 能解出来。但如果**推导已经结束** `?1` 还是
+   * 没绑定，那 `x` 的类型就不是「唯一确定」的 —— 必须报错。
+   *
+   * 早先这一步只写在注释里（「由调用方 materialize 报」），**从没实现**，
+   * 于是 `x = [];` 单独出现会静默通过，类型是 `array<?1>`。
+   *
+   * 返回 字段名 → 具体是哪个位置/哪种结构未定（用于错误文案）。
+   */
+  unresolvedFields(): { field: string; where: string }[] {
+    const out: { field: string; where: string }[] = [];
+    for (const [field, t] of this.fields) {
+      const where = findUnbound(t, "");
+      if (where !== null) out.push({ field, where });
+    }
+    return out;
+  }
+
+  /**
    * 登记一个字段的类型。**唯一的写入口。**
    *
    * 已存在时做合一：
@@ -435,27 +458,57 @@ export class TypeEnv {
       return null;
     }
 
-    if (sameShape(ignoreNullishField(prev), ignoreNullishField(final))) {
-      /* 形状一致：合并可空性 */
-      const nullish = prev.nullish === true || final.nullish === true;
-      const merged: FieldType = nullish ? { ...prev, nullish: true } : prev;
-      if (merged.nullish !== prev.nullish) {
-        this.fields.set(field, merged);
-        this.changedFlag = true;
-      }
-      return null;
+    /*
+     * ## 用 `unify` 而不是 `sameShape`
+     *
+     * 已登记的类型里可能**含未绑定变量**（`array<?1>`，来自 `x = []`）。
+     * `sameShape` 会把 `?1` 与 `int` 判成不同 → 误报冲突，而且结果
+     * **依赖语句顺序**：
+     *
+     *     x = [1,2,3];
+     *     x = [];        ← 空数组继承上面的 array<int>  ✅
+     *
+     *     x = [];        ← array<?1>
+     *     x = [1,2,3];   ← 与 ?1 合一 → array<int>       ❌（旧实现报冲突）
+     *
+     * 不动点迭代的全部意义就是消除顺序依赖，所以这里必须合一：
+     * `?1` 会被绑到 `int`，字段类型随之变成 `array<int>`。
+     */
+    const u = unify(prev, final, this.resolve);
+    if (!u.ok) {
+      if (this.conflicts.has(field)) return null;
+      const conflict: DeclareConflict = {
+        field,
+        previous: prev,
+        incoming: final,
+        reason: note ?? u.error.reason,
+      };
+      this.conflicts.set(field, conflict);
+      return conflict;
     }
 
-    /* 形状冲突 */
-    if (this.conflicts.has(field)) return null;
-    const conflict: DeclareConflict = {
-      field,
-      previous: prev,
-      incoming: final,
-      reason: note ?? `${fieldKindName(prev)} 与 ${fieldKindName(final)} 不同`,
-    };
-    this.conflicts.set(field, conflict);
-    return conflict;
+    /*
+     * 合一成功 —— 把结果写回（可能解出了之前未绑定的变量）。
+     *
+     * ## 为什么不用 `sameShape` 判断「有没有变」
+     *
+     * `sameShape` 遇到类型变量返回 **`undefined`**（它的 switch 没有
+     * `typevar` 分支），于是 `!sameShape(...)` 恒为 true，每轮都置
+     * changed → 不动点永远不收敛（实测：`x = []` 迭代 32 轮报「未收敛」）。
+     *
+     * 改成比较「合一时是否真的绑定了变量」：`bind` 内部已经在真正绑定
+     * 具体类型时置了 changed，这里只需把结果写回，不再自行判断。
+     */
+    const merged = this.finalize(u.type);
+    if (!merged) return null; /* 仍是结构里的未绑定变量，等下一轮 */
+
+    const before = JSON.stringify(prev);
+    const after = JSON.stringify(merged);
+    if (before !== after) {
+      this.fields.set(field, merged);
+      this.changedFlag = true;
+    }
+    return null;
   }
 
   /** 直接写入（用于契约 / 函数注册表这类**权威来源**，它们不该冲突）。 */
@@ -543,4 +596,30 @@ export class TypeEnv {
     if (!root) return null;
     return typeAtPathTolerant(root, ref.rest.join("."));
   }
+}
+
+/**
+ * 在类型结构里递归找「未绑定的类型变量」。
+ *
+ * 返回 null = 全部已确定；否则返回人话描述（如「元素类型」）。
+ */
+function findUnbound(t: unknown, path: string): string | null {
+  if (!t || typeof t !== "object") return null;
+
+  /* 类型变量的内部形态：{ kind: "var", id } 或类似 —— 由 isTypeVar 判定 */
+  if (isTypeVar(t as InferredType)) {
+    return path === "" ? "类型" : path;
+  }
+
+  const node = t as { kind?: string; items?: unknown; fields?: Record<string, unknown> };
+  if (node.kind === "array") {
+    return findUnbound(node.items, path === "" ? "元素类型" : `${path} 的元素类型`);
+  }
+  if (node.kind === "object") {
+    for (const [k, v] of Object.entries(node.fields ?? {})) {
+      const r = findUnbound(v, path === "" ? `字段 ${k}` : `${path} 的字段 ${k}`);
+      if (r !== null) return r;
+    }
+  }
+  return null;
 }

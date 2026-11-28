@@ -45,6 +45,15 @@ export function typeOfAst(
    * 对模板里几乎不会出现的「空数组参与拼接」够用。
    */
   unify?: (a: FieldType, b: FieldType) => { ok: true; type: FieldType } | { ok: false; reason: string },
+  /**
+   * 建一个新的**类型变量**（空数组 / 空对象的元素类型待定）。
+   *
+   * `[] ++ [1,2,3]` 里左侧是空数组 —— 它的元素类型要靠右侧解出来，
+   * 所以不能返回 null，而要返回 `array<?n>` 让后续合一绑定。
+   *
+   * 不传时退化成 null（模板检查没有 TypeEnv）。
+   */
+  newVar?: (key: string, origin: string) => FieldType,
 ): FieldType | null {
   /*
    * `bool` 既是值也是条件，类型都是 bool。
@@ -75,8 +84,21 @@ export function typeOfAst(
       return typeOfField(e.path);
     }
     case "array": {
-      if (e.items.length === 0) return null;
-      const first = typeOfAst(e.items[0]!, typeOfField, helperRet, env, aliases, report, unify);
+      /*
+       * 空数组的元素类型**待定**，但不是「推不出」。
+       *
+       * 返回 `array<?n>`（类型变量），后续的 `++` / 另一分支赋值会把
+       * `?n` 绑定到具体类型。返回 null 会让 `[] ++ [1,2,3]` 无从推导。
+       */
+      if (e.items.length === 0) {
+        /*
+         * key 必须**按位置稳定** —— 不动点迭代每轮都会重新求值这个
+         * 表达式，必须拿到同一个类型变量，否则永远解不出。
+         */
+        const key = `arr:${e.pos.line}:${e.pos.column}`;
+        return newVar ? { kind: "array", items: newVar(key, "array 的元素类型") } : null;
+      }
+      const first = typeOfAst(e.items[0]!, typeOfField, helperRet, env, aliases, report, unify, newVar);
       return first ? { kind: "array", items: first } : null;
     }
     case "object": return null;
@@ -87,7 +109,7 @@ export function typeOfAst(
        *
        * 结果类型 `T?`：中间任意一步为 null 就取不到。
        */
-      const t = typeOfAst(e.target, typeOfField, helperRet, env, aliases, report, unify);
+      const t = typeOfAst(e.target, typeOfField, helperRet, env, aliases, report, unify, newVar);
       if (!t) return null;
       const inner = typeAtPath(t, e.field);
       return inner ? { ...inner, nullish: true } : null;
@@ -100,7 +122,7 @@ export function typeOfAst(
        * 索引**永远可能取不到**（越界 / arr 为 null），所以是可空的。
        * 只有 array 能索引；map 请用字段访问 `m.key`。
        */
-      const t = typeOfAst(e.target, typeOfField, helperRet, env, aliases, report, unify);
+      const t = typeOfAst(e.target, typeOfField, helperRet, env, aliases, report, unify, newVar);
       if (!t) {
         report(e.pos, `索引的目标无法解析`, e.target.kind === "field" ? e.target.path : undefined);
         return null;
@@ -114,7 +136,7 @@ export function typeOfAst(
         return null;
       }
       /* 下标必须是数值 */
-      const idx = typeOfAst(e.index, typeOfField, helperRet, env, aliases, report, unify);
+      const idx = typeOfAst(e.index, typeOfField, helperRet, env, aliases, report, unify, newVar);
       if (idx && idx.kind !== "int" && idx.kind !== "float") {
         report(e.pos, `数组下标必须是数值`, `实际是 ${fieldKindName(idx)}`);
       }
@@ -128,7 +150,7 @@ export function typeOfAst(
        * 越界 / 空范围 / arr 为 null 都返回 `[]`，所以永远有值。
        * 只有 array 支持切片（map 没有顺序）。
        */
-      const t = typeOfAst(e.target, typeOfField, helperRet, env, aliases, report, unify);
+      const t = typeOfAst(e.target, typeOfField, helperRet, env, aliases, report, unify, newVar);
       if (!t) {
         report(e.pos, `切片的目标无法解析`);
         return null;
@@ -143,7 +165,7 @@ export function typeOfAst(
       }
       for (const bound of [e.start, e.end]) {
         if (!bound) continue;
-        const b = typeOfAst(bound, typeOfField, helperRet, env, aliases, report, unify);
+        const b = typeOfAst(bound, typeOfField, helperRet, env, aliases, report, unify, newVar);
         if (b && b.kind !== "int" && b.kind !== "float") {
           report(e.pos, `切片下标必须是数值`, `实际是 ${fieldKindName(b)}`);
         }
@@ -162,8 +184,8 @@ export function typeOfAst(
        *
        * 所以要求**元素类型完全一致**（`sameShape`，含 enum 取值集合）。
        */
-      const l = typeOfAst(e.left, typeOfField, helperRet, env, aliases, report, unify);
-      const r = typeOfAst(e.right, typeOfField, helperRet, env, aliases, report, unify);
+      const l = typeOfAst(e.left, typeOfField, helperRet, env, aliases, report, unify, newVar);
+      const r = typeOfAst(e.right, typeOfField, helperRet, env, aliases, report, unify, newVar);
 
       if (!l || !r) {
         report(e.pos, `拼接的操作数类型无法解析`, `左侧 ${l ? fieldKindName(l) : "未知"}，右侧 ${r ? fieldKindName(r) : "未知"}`);
@@ -233,8 +255,8 @@ export function typeOfAst(
        * 操作数必须都是数值 —— `"a" + 1` 这类在编译期就拒，
        * 与「`a > b` 只认数值」的规则一致。
        */
-      const l = typeOfAst(e.left, typeOfField, helperRet, env, aliases, report, unify);
-      const r = typeOfAst(e.right, typeOfField, helperRet, env, aliases, report, unify);
+      const l = typeOfAst(e.left, typeOfField, helperRet, env, aliases, report, unify, newVar);
+      const r = typeOfAst(e.right, typeOfField, helperRet, env, aliases, report, unify, newVar);
       const numeric = (t: FieldType | null): boolean =>
         !!t && (t.kind === "int" || t.kind === "float");
 

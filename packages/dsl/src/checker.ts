@@ -268,6 +268,29 @@ class Checker {
     }
 
     /*
+     * **收敛后：所有类型必须唯一确定。**
+     *
+     * `x = []` 会登记成 `array<?1>`（元素类型待定），好让后续的
+     * `x ++ [1]` 能把 `?1` 解成 int。但如果迭代收敛了 `?1` 仍是自由变量，
+     * 说明这个字段的类型**根本没人约束** —— 那是真实的错误，必须报。
+     *
+     * 早先这一步只写在 `TypeEnv` 的注释里（「由调用方报」），从没实现，
+     * 于是 `x = [];` 单独出现会静默通过，类型是 `array<?1>`。
+     */
+    if (iter.converged) {
+      for (const u of this.env.unresolvedFields()) {
+        this.err(
+          { line: 1, column: 1 },
+          `字段 ${u.field} 的类型无法确定：${u.where}未定`,
+          `从来没有别的语句约束它。给它一个具体的值，或让另一分支/后续语句定类型；\n` +
+            `空数组/空对象必须能从上下文推出元素类型：\n` +
+            `    x = [];          ← 元素类型无人指定\n` +
+            `    x = [1, 2, 3];   ← 这样就确定了`,
+        );
+      }
+    }
+
+    /*
      * 第 2 步：检查所有**读取**。
      *
      * 此时类型表已稳定，读取检查不会因顺序而误报。
@@ -1089,8 +1112,17 @@ class Checker {
         const r = this.env.unifyTypes(a, b);
         return r.ok ? { ok: true, type: r.type as FieldType } : { ok: false, reason: r.error.reason };
       },
+      /*
+       * 空数组的元素类型需要一个**类型变量**占位 ——
+       * `[] ++ [1,2,3]` 才能把 `?n` 解成 int。
+       *
+       * key 由 `typeOfAst` 按**表达式位置**生成，跨轮次稳定
+       * （`varAt` 对同一 key 返回同一个变量）。
+       */
+      (key, origin) => this.env.varAt(key, origin) as unknown as FieldType,
     );
   }
+
 
   private verifyFail(s: FailStmt): void {
     for (const f of s.interpolates) {
