@@ -812,12 +812,20 @@ class FlowParser extends EmbeddedActionsParser {
       }
       this.CONSUME(RParenTok);
 
-      /* 投影：`.block` */
+      /*
+       * 取字段：`.field`（只认**一层**）。
+       *
+       * 第二层 `.` 不在这里吃 —— 让语法分析直接失败。多层投影
+       * （`f(x).a.b`）在类型、lower、求值三处都要下钻，收益却只是
+       * 省一条赋值。语言统一成「先赋值，再取字段」。
+       *
+       * 函数调用上的这一层由 checker 报「语义错误」（带提示），
+       * 因为需要知道调的是不是注册函数。
+       */
       let project: string | undefined;
       if (isPunct(this.LA(1), "Dot") && isPunct(this.LA(2), "Identifier")) {
         this.CONSUME2(DotTok);
-        const proj = this.CONSUME3(IdentTok);
-        project = proj.image;
+        project = this.CONSUME3(IdentTok).image;
       }
 
       /* 非空断言 */
@@ -827,7 +835,14 @@ class FlowParser extends EmbeddedActionsParser {
         nonNull = true;
       }
 
-      return { kind: "call", fn: name, args, ...(project ? { project } : {}), nonNull, pos: posOf(start) };
+      return {
+        kind: "call",
+        fn: name,
+        args,
+        ...(project !== undefined ? { project } : {}),
+        nonNull,
+        pos: posOf(start),
+      };
     }
 
     /* 字段路径（segs 已收集完） */

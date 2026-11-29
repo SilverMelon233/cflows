@@ -397,22 +397,17 @@ function evalCall(e: Extract<Expr, { kind: "call" }>, scope: EvalScope, read: Fi
 
   /* **内建函数**优先（`len` / `subsetOf`）—— 不走 helper 注册表 */
   const builtin = getBuiltinFn(e.fn);
-  if (builtin) {
-    const out = builtin.eval(args);
-    if (e.project !== undefined) {
-      return out === null || out === undefined
-        ? undefined
-        : (out as Record<string, unknown>)[e.project];
-    }
-    return out;
-  }
+  if (builtin) return builtin.eval(args);
 
   const fn = helperMap()[e.fn];
   if (!fn) return undefined;
 
   const out = fn(...args);
 
-  /* 投影 `f(x).field` */
+  /*
+   * 取字段只存在于**模板**里的 helper 调用（`${basic(p).city}`）。
+   * flow 语句里的 `f(x).b` 已在编译期被拒绝，走不到这里。
+   */
   if (e.project !== undefined) {
     return out === null || out === undefined ? undefined : (out as Record<string, unknown>)[e.project];
   }

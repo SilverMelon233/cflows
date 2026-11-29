@@ -329,20 +329,11 @@ export function typeOfAst(
         return ret(args as FieldType[]);
       }
 
-      if (e.project) {
-        const spec = getFunction(e.fn);
-        const out = spec?.outputs[e.project];
-        if (out) return toField(out as never);
-
+      if (e.project !== undefined) {
         /*
-         * helper 返回对象时的投影：`currentLine(x).time`。
-         *
-         * 注册函数有 `outputs[e.project]`，helper 没有 —— 它的 returns
-         * 就是一个 object schema，按 `project` 下钻即可。
-         *
-         * 这里**不做通用 attr/get**：那种 helper 的 returns 只能是 any，
-         * 会让整条类型链断掉（项目明令禁止）。所以每种取字段的需求都
-         * 由专用 helper 提供，投影只是「取 helper 返回对象的字段」。
+         * 取字段只对 **helper** 成立（模板里 `${basic(p).city}`）。
+         * 注册函数上的 `f(x).b` 由 checker 直接报错 —— 这里返回 null，
+         * 不参与类型推导，避免报出第二条互相矛盾的诊断。
          */
         const h = helperRet(e.fn);
         if (h) return typeAtPath(h, e.project);

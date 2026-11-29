@@ -236,7 +236,30 @@ export interface CallExpr extends Node {
   readonly fn: string;
   /** 关键字参数：`kb.search(tags=..., history=...)`。 */
   readonly args: readonly { readonly name: string; readonly value: Expr; readonly pos: Pos }[];
-  /** 投影：`f(...).block` —— 只取某个输出键。 */
+  /**
+   * 取字段：`helper(x).field` —— **只适用于 helper，且只允许一层**。
+   *
+   * ## 为什么函数调用不许写投影
+   *
+   * `a = f(x).b` 让「一次调用产出一个值」这条约定出现例外：
+   * 它把「调用」和「取字段」压进一条语句，读的人无法一眼看出
+   * 这里其实有两次语义动作。多层投影（`f(x).a.b`）更糟 ——
+   * 类型链、lower 的输出键映射、运行期求值三处都要跟着下钻。
+   *
+   * 统一形态是两步：
+   *
+   *     a = f(x);      # 一步：调用，产出一个值
+   *     b = a.b;       # 一步：取字段
+   *
+   * ## 为什么 helper 还留着
+   *
+   * 模板 `${...}` 里没有赋值语句，`${profileBasic(p, n).hasCity}`
+   * 是取 helper 返回对象的字段的**唯一**写法。它不是 flow 语句，
+   * 不产生节点，也不参与「一条语句一个外部操作」。
+   *
+   * 函数调用上的投影由 checker 报错，这里保留字段只为让解析器
+   * 能给出**语义错误**（带行号与提示），而不是笼统的语法错误。
+   */
   readonly project?: string;
   /** 整个调用结果被赋给可用 `!`？ */
   readonly nonNull: boolean;

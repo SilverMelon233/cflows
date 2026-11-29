@@ -538,7 +538,9 @@ test_parallel        StoredFlow ✅ 等价
 | **条件模型：模板通用表达式** | `${if a + b > 5}` / `${if xs isEmpty}` 可用（重构前解析失败） |
 | **条件模型：flow if 需可编码** | `if len(xs) > 0` / `if subsetOf(...)` 被拒 |
 | **条件模型：布尔可赋值** | `ok = xs isEmpty` → `assign` + `expr` |
-| **逻辑操作数是任意表达式** | `a.x && a.y`（带投影的调用）不短路成 false |
+| **逻辑操作数是任意表达式** | `a.x && a.y` 不短路成 false |
+| **函数调用禁止投影** | `a = f(x).b` 报错，`a = f(x); b = a.b` 通过 |
+| **单输出按位置绑定** | `output.x = f(...)` 不要求左侧名字等于输出键 |
 | **内建函数类型检查** | `len(int)` 被拒、`subsetOf` 两侧必须标量数组 |
 | **模板检查独立** | `checkTemplateBody` 不依赖 flow 编译即可运行 |
 | **作用域隔离** | function 进不了模板、helper 进不了 flow、内建两边共享 |
@@ -717,6 +719,54 @@ output.reply = llm.text(profile="main", user=llm.text(profile="main", user=u));
 t = kb.search(query=q);
 output.reply = llm.text(profile="main", user=t);
 ```
+
+## ④ 函数调用后面不能取字段
+
+`a = f(x).b` **不合法**。要写两步：
+
+```flow
+r = f(x);        # 一步：调用，产出一个值
+a = r.b;         # 一步：取字段
+```
+
+原因和「一条语句一个外部操作」同源：一条赋值只对应一个节点。
+`f(x).b` 把「调用」和「取字段」压进一条语句，读的人看不出这里
+有两个语义动作；多层 `f(x).a.b` 还要在类型推导、lower 的输出键映射、
+运行期求值三处逐层下钻 —— 而收益只是省一条赋值。
+
+### 需要多字段结果时，函数返回一个对象
+
+单返回值是语言的统一约定，所以「分档结果 + 汇总统计」这类多字段
+结果**包成一个对象**返回：
+
+```ts
+// 函数侧：一个输出键 result，里面是对象
+outputs: { result: z.object({ rows: ..., count: ... }) }
+```
+
+```flow
+r = screen.assign(tiers=input.tiers, students=input.students);
+output.assignments = r.result.assignments;
+```
+
+### 左侧可以是路径
+
+被禁止的只是**右侧**的投影。左侧写成路径完全允许：
+
+```flow
+output.ns.block = memory.studentOntology(stuId=input.stuId, history=input);  ✅
+output.ns.block = memory.studentOntology(...).block;                          ❌
+```
+
+单输出函数按**位置**绑定：输出键叫什么不影响左侧写什么。
+`output.text = text.splitMessages(text=reply)` 完全合法（输出键是
+`messages`，左侧是 `output.text`）。
+
+### helper 是例外
+
+模板 `${...}` 里没有赋值语句，`${basic(p).city}` 是取 helper 返回
+对象字段的**唯一**写法。helper 不产生节点、不进 flow 语句，所以不受
+这条规则约束。
 
 ## prompt 是另一门语言
 

@@ -540,20 +540,63 @@ class Checker {
     const outKeys = Object.keys(spec.outputs);
 
     /*
-     * 投影：`f(...).block` —— 只取一个输出键。
+     * **函数调用上不许取字段。**
+     *
+     * `a = f(x).b` 把「调用」和「取字段」压进一条语句，读的人看不出
+     * 这里有两个语义动作；多层 `f(x).a.b` 更要在类型、lower、求值
+     * 三处下钻。统一形态是两步：
+     *
+     *     a = f(x);
+     *     b = a.b;
+     *
+     * 模板里的 helper 投影（`${basic(p).city}`）不走这里 —— 它不是
+     * 函数，也不产生节点。
      */
-    if (v.project) {
-      const schema = spec.outputs[v.project];
-      if (!schema) {
+    if (v.project !== undefined) {
+      this.err(
+        v.pos,
+        `函数调用后面不能直接取字段：${v.fn}(...).${v.project}`,
+        `先赋值再取字段：\n  r = ${v.fn}(...);\n  a = r.${v.project};`,
+      );
+      return;
+    }
+
+    /*
+     * **单输出**：`a = f(x)` —— 唯一的返回值直接绑定到左侧字段。
+     *
+     * 不再要求左侧名字等于输出键。函数只有一个返回值时，「返回值就是
+     * 这个值」是唯一合理的读法；强制 `messages = text.splitMessages(...)`
+     * 必须同名，会让调用方为了名字去迁就 API。
+     */
+    if (outKeys.length === 1) {
+      if (s.targets.length > 1) {
         this.err(
-          v.pos,
-          `函数 ${v.fn} 没有输出 ${v.project}`,
-          `可用输出：${outKeys.join(", ")}`,
+          s.pos,
+          `输出个数不符：${v.fn} 只有 1 个输出（${outKeys[0]}），这里接了 ${s.targets.length} 个`,
+          `一条赋值只产出一个值。分档/汇总这类结果请让函数返回一个对象，` +
+            `再按字段逐个取：a = f(...); b = a.字段;`,
         );
         return;
       }
-      const t = toField(schema as never);
+      const t = toField(spec.outputs[outKeys[0]!] as never);
       if (t) for (const x of s.targets) this.declare(x.path, t, x.pos);
+      return;
+    }
+
+    /*
+     * **一个变量接不住多个返回值。**
+     *
+     * 多输出函数必须按名字解包（`a, b = f(...)`）。用单个变量接
+     * 会让「这个变量到底是哪个输出」无从确定 —— 落库后运行期会
+     * 因为「输出键没有映射」直接失败，那时已经离源码很远了。
+     */
+    if (s.targets.length === 1) {
+      this.err(
+        s.pos,
+        `输出个数不符：${v.fn} 有 ${outKeys.length} 个输出（${outKeys.join(", ")}），这里只接了 1 个`,
+        `按名字解包：${outKeys.join(", ")} = ${v.fn}(...);\n` +
+          `或者把函数改成返回单个对象，再逐字段取。`,
+      );
       return;
     }
 
@@ -562,7 +605,7 @@ class Checker {
      *
      * 有这条约束，顺序就不重要 —— 写错名字立刻报错。
      */
-    if (s.targets.length > 1 || outKeys.length === 1) {
+    if (s.targets.length > 1) {
       if (s.targets.length !== outKeys.length) {
         this.err(
           s.pos,
@@ -577,8 +620,7 @@ class Checker {
           this.err(
             target.pos,
             `${v.fn} 没有输出 ${lastSeg(target.path)}`,
-            `可用输出：${outKeys.join(", ")}（左侧名字必须与输出键同名）。` +
-              `要写到别的字段，用投影：f(...).${lastSeg(target.path)}`,
+            `可用输出：${outKeys.join(", ")}（左侧名字必须与输出键同名）。`,
           );
           continue;
         }

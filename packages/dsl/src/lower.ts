@@ -29,6 +29,7 @@
 import type { FieldType } from "@silvermelon233/cflows-schema";
 import type { StoredFlow, StoredNode } from "@silvermelon233/cflows-schema";
 import { getBuiltinFn, type Cond } from "@silvermelon233/cflows-schema";
+import { getFunction } from "@silvermelon233/cflows-engine";
 import { unencodableIn } from "./cond-encodable.js";
 import { isBoolExpr, isFieldRef, isLiteralExpr, literalValueOf as literalValOf } from "./ast.js";
 
@@ -359,11 +360,26 @@ class Lowerer {
       return;
     }
 
-    /* 普通函数：to 从「左侧路径 → 输出键」推 */
+    /*
+     * 普通函数：输出键 → 写入字段。
+     *
+     * 只有两种形态（投影已在 checker 拒绝）：
+     *
+     *   单输出：`a = f(x)`      → 输出键是那个**唯一**的键，写到 a
+     *   多输出：`a, b = f(x)`   → 左侧名字必须与输出键同名
+     *
+     * 单输出不能按左侧名字取键 —— 运行期 `runFunction` 会按输出键去
+     * `r.value[key]` 取，再检查每个输出键都有映射。`output.text =
+     * text.splitMessages(...)` 的输出键是 `messages`，按左侧 `text`
+     * 取会拼出 `r.value.text`（undefined），且 `messages` 无映射 → 报错。
+     */
+    const spec = getFunction(v.fn);
+    const outKeys = spec ? Object.keys(spec.outputs) : [];
+    const singleKey = outKeys.length === 1 ? outKeys[0]! : null;
+
     const to: Record<string, string> = {};
     for (const tgt of s.targets) {
-      /* 投影：f(...).block → 输出键就是 block */
-      const key = v.project ?? lastSeg(tgt.path);
+      const key = singleKey ?? lastSeg(tgt.path);
       to[key] = this.redirectResponseTarget(tgt.path);
     }
 
