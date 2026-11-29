@@ -805,5 +805,31 @@ function buildCondSchema(): z.ZodType<Cond> {
    * 注意签名是 `openapi(refId, metadata?)`，**没有** `{refId}` 这个键 ——
    * 写成 `.openapi("Cond", { refId: "Cond" })` 会踩 TS2769。
    */
+  /*
+   * 给递归 schema 挂 refId。
+   *
+   * ## 为什么必须
+   *
+   * `Cond` 是递归的（`all`/`any` 里又是 `Cond`）。交给 `zod-to-openapi`
+   * 时会无限内联展开 → `Maximum call stack size exceeded`，整个
+   * `/docs/openapi.json` 返回 500。
+   *
+   * 加 refId 后生成 `$ref: "#/components/schemas/Cond"`，递归处只引用。
+   *
+   * ## 为什么用 try
+   *
+   * cflows **不依赖** OpenAPI 框架 —— `.openapi()` 是调用方通过
+   * `extendZodWithOpenApi(z)` 挂到 zod 原型上的。若调用方没挂，
+   * 该方法不存在，这里就退回纯 schema（与 `FieldTypeSchema` 的策略一致：
+   * 「需要挂载的调用方自己包一层」）。
+   *
+   * 反过来，若调用方挂了，这里自动带 refId，不需要它再包一层 ——
+   * 早先只写了注释没写代码，导致 `StoredFlowSchema` 带着裸递归的
+   * `Cond` 进 OpenAPI 生成，直接爆栈。
+   */
+  const withRef = Cond as unknown as { openapi?: (id: string) => z.ZodType<Cond> };
+  if (typeof withRef.openapi === "function") {
+    return withRef.openapi("Cond");
+  }
   return Cond as z.ZodType<Cond>;
 }

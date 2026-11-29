@@ -55,7 +55,8 @@ const Base = {
  *
  * 所以这里返回**纯 schema**；需要挂载的调用方自己包一层再 `.openapi()`。
  */
-export const FieldTypeSchema: z.ZodType<FieldType> = z.lazy(() =>
+export const FieldTypeSchema: z.ZodType<FieldType> = (() => {
+  const base: z.ZodType<FieldType> = z.lazy(() =>
   z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("str"), ...Base }),
     z.object({ kind: z.literal("int"), ...Base }),
@@ -77,7 +78,14 @@ export const FieldTypeSchema: z.ZodType<FieldType> = z.lazy(() =>
       ...Base,
     }),
   ]),
-);
+  ) as z.ZodType<FieldType>;
+  /*
+   * 与 `CondSchema` 一致：调用方挂了 `extendZodWithOpenApi(z)` 就带 refId，
+   * 避免 `zod-to-openapi` 无限展开递归 schema。
+   */
+  const withOpenapi = base as unknown as { openapi?: (id: string) => z.ZodType<FieldType> };
+  return typeof withOpenapi.openapi === "function" ? withOpenapi.openapi("FieldType") : base;
+})();
 
 /**
  * FieldType → zod（校验用）。

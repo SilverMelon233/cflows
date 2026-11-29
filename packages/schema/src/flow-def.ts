@@ -30,16 +30,27 @@ export type AssignValue =
   | { readonly [k: string]: unknown }
   | { readonly literal: unknown };
 
-const JsonValueSchema: z.ZodType<unknown> = z.lazy(() =>
-  z.union([
-    z.string(),
-    z.number(),
-    z.boolean(),
-    z.null(),
-    z.array(JsonValueSchema),
-    z.record(z.string(), JsonValueSchema),
-  ]),
-);
+/**
+ * 任意 JSON 值（递归）。
+ *
+ * 与 `CondSchema` / `FieldTypeSchema` 一样，**由调用方决定是否挂 refId**：
+ * 调过 `extendZodWithOpenApi(z)` 时这里是 `$ref: JsonValue`，没调时就是
+ * 纯递归 schema（不影响 cflows 自身，只影响 OpenAPI 文档生成）。
+ */
+const JsonValueSchema: z.ZodType<unknown> = (() => {
+  const base: z.ZodType<unknown> = z.lazy(() =>
+    z.union([
+      z.string(),
+      z.number(),
+      z.boolean(),
+      z.null(),
+      z.array(base),
+      z.record(z.string(), base),
+    ]),
+  ) as z.ZodType<unknown>;
+  const withOpenapi = base as unknown as { openapi?: (id: string) => z.ZodType<unknown> };
+  return typeof withOpenapi.openapi === "function" ? withOpenapi.openapi("JsonValue") : base;
+})();
 
 
 const BaseNode = {
