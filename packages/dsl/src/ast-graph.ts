@@ -48,7 +48,27 @@ export interface AstNode {
   /** 语句路径，如 `"0"` / `"5.0"`。**就是 `/patch` 的 stmt 参数**。 */
   readonly id: string;
   /** 节点类别 —— 决定前端用哪个编辑器。 */
-  readonly kind: "prompt" | "llm" | "call" | "expr" | "value" | "fail" | "output";
+  /**
+   * 节点类别。
+   *
+   *   prompt / llm / call / expr / value / fail   语句节点（一条 AST 语句）
+   *   assign                                      `output.x = ...` 也是赋值
+   *   input   虚拟节点：所有 `input.*` 的来源（不对应任何语句）
+   *   output  虚拟节点：所有 `output.*` 的汇聚点（不对应任何语句）
+   *
+   * `input` / `output` **不是语句** —— 它们是隐式端点，节点 id 固定为
+   * `__input__` / `__output__`，双击只显示汇总信息，不能编辑。
+   */
+  readonly kind:
+    | "prompt"
+    | "llm"
+    | "call"
+    | "expr"
+    | "value"
+    | "fail"
+    | "assign"
+    | "input"
+    | "output";
   /** 卡片标题：目标字段（`output.text` / `planning`）。 */
   readonly label: string;
   /** 副标题：右侧的简写。 */
@@ -70,16 +90,18 @@ export interface AstNode {
    */
   readonly content: Record<string, string>;
   /**
-   * **仅 output 汇总节点**：每个响应字段来自哪条语句。
+   * **仅 input / output 虚拟节点**：字段清单。
    *
-   * `output.text` 可能被多条语句赋值（不同分支），所以要列出全部来源，
-   * 编辑时按 `stmt` 定位。
+   *   input   `[{ key: "input.text", stmt: null }]` —— 谁读了它由依赖边表达
+   *   output  `[{ key: "output.text", stmt: "6" }]` —— 每个响应字段由哪条赋值产出
+   *
+   * 同一个 `output.x` 可能被多条语句写（不同分支），所以 stmt 可能重复。
    */
   readonly fields?: readonly {
     readonly key: string;
-    readonly stmt: string;
-    readonly value: string;
-    readonly cond: string | null;
+    readonly stmt: string | null;
+    readonly value?: string;
+    readonly cond?: string | null;
   }[];
 }
 
@@ -171,8 +193,13 @@ function editableOf(kind: AstNode["kind"]): string[] {
       return ["setLlmProfile", "setExpr", ...base];
     case "fail":
       return ["setFail", ...base];
+    /* `output.x = ...` 是普通赋值 —— 改右侧表达式 */
+    case "assign":
+      return ["setExpr", ...base];
+    /* 虚拟端点：不对应任何语句，不能编辑 */
+    case "input":
     case "output":
-      return ["setCond", ...base];
+      return [];
     default:
       return ["setExpr", ...base];
   }
@@ -200,20 +227,6 @@ function withCond(ops: readonly string[], cond: string | null): string[] {
 export function astToGraph(file: FlowFile): Result<AstGraph, string> {
   const nodes: AstNode[] = [];
   const conds: { stmtId: string; cond: string }[] = [];
-  /**
-   * 所有 `output.*` 赋值 —— **不单独画卡片**，最后汇成一个 output 节点。
-   *
-   * 引擎侧（lower）本来就只产出一个 output 节点，把所有 `output.x`
-   * 映射进它的 `from`。图若画成 N 张卡片，就与引擎结构不一致：
-   * 读者会以为有多次「产出响应」的动作。
-   */
-  const outputFields: {
-    key: string;
-    stmt: string;
-    value: string;
-    cond: string | null;
-  }[] = [];
-
   /**
    * 递归收集。
    *
@@ -264,30 +277,22 @@ export function astToGraph(file: FlowFile): Result<AstGraph, string> {
 
       if (s.kind === "assign") {
         /*
-         * **`output.*` 赋值不画成独立卡片** —— 收进最后的 output 汇总节点。
+         * **`output.x = ...` 就是一个普通赋值节点**（`kind: "assign"`）。
          *
-         * 一条赋值可能被多条语句写（不同分支写同一个响应字段），
-         * 所以这里按「字段 → 来源语句」全部记下来。
+         * 不再把它收进「output 汇总卡片」—— 那样读者看不到「哪条赋值
+         * 产出哪个响应字段」，也看不到它自己的条件。现在它和别的赋值一样
+         * 是一张卡片，另有一条边连到虚拟的 output 节点。
          */
-        const outTargets = s.targets.filter((t) => t.path.startsWith("output."));
-        if (outTargets.length === s.targets.length) {
-          const valueSrc = src(s.value);
-          for (const t of outTargets) {
-            outputFields.push({
-              key: t.path.slice("output.".length),
-              stmt: id,
-              value: valueSrc,
-              cond,
-            });
-          }
-          return;
-        }
-
         const label = s.targets.map((t) => t.path).join(", ");
         const c = classify(s.value);
+        /* `output.*` 的目标走 assign 类别，其余按右侧表达式分类 */
+        const isOutputAssign = s.targets.some((t) => t.path.startsWith("output."));
+        const kind = isOutputAssign ? "assign" : c.kind;
 
         let content: Record<string, string>;
-        if (c.kind === "prompt") {
+        if (isOutputAssign) {
+          content = { expr: src(s.value) };
+        } else if (c.kind === "prompt") {
           content = { body: (s.value as { body: string }).body };
         } else if (c.kind === "llm") {
           const arg = (s.value as { args: readonly { name: string; value: unknown }[] }).args.find(
@@ -300,7 +305,7 @@ export function astToGraph(file: FlowFile): Result<AstGraph, string> {
 
         nodes.push({
           id,
-          kind: c.kind,
+          kind,
           label,
           detail: c.detail,
           cond,
@@ -308,7 +313,7 @@ export function astToGraph(file: FlowFile): Result<AstGraph, string> {
            * 有条件 → 多一个「改条件」操作。条件作用在**这条语句**上，
            * 所以编辑器是同一个面板里的一个字段，不需要另开 if 节点。
            */
-          editable: withCond(editableOf(c.kind), cond),
+          editable: withCond(editableOf(kind), cond),
           content,
         });
         return;
@@ -333,47 +338,51 @@ export function astToGraph(file: FlowFile): Result<AstGraph, string> {
   walk(file.stmts, "", null);
 
   /*
-   * **output 汇总节点**：与 lower 产出的那一个 output 节点一一对应。
+   * ── 两个**虚拟端点节点**：input / output ──
    *
-   * 没有 `output.*` 赋值时不生成（避免空节点）。
+   * 它们是 flow 的**隐式抽象端点**：`.flow` 里直接读写，没有对应的
+   * 语句。但在图上必须画出来 —— 否则「这个节点从哪拿的数据」「这个
+   * 字段最后去哪」都看不出来。
+   *
+   *   input   所有 `input.*` 的来源。谁读了什么，由依赖边表达。
+   *   output  所有 `output.*` 的汇聚点。哪条赋值写了哪个字段，同样靠边。
    */
-  if (outputFields.length > 0) {
-    const keys = [...new Set(outputFields.map((f) => f.key))];
-    nodes.push({
-      id: "__output__",
-      kind: "output",
-      label: keys.map((k) => `output.${k}`).join(" · "),
-      detail: `${keys.length} 个响应字段 / ${outputFields.length} 条赋值`,
-      cond: null,
-      editable: ["setExpr"],
-      content: {},
-      fields: outputFields,
-    });
+
+  /* 收集 `output.*` 的写入（按字段 → 来源语句） */
+  const outputFields: {
+    key: string;
+    stmt: string | null;
+    value?: string;
+    cond?: string | null;
+  }[] = [];
+  for (const { id, stmt } of flat) {
+    if (stmt.kind !== "assign") continue;
+    for (const t of stmt.targets) {
+      if (!t.path.startsWith("output.")) continue;
+      outputFields.push({ key: t.path, stmt: id, value: "", cond: null });
+    }
   }
 
-  /*
-   * ── 数据依赖边 ──
+  const inputFields: {
+    key: string;
+    stmt: string | null;
+    value?: string;
+    cond?: string | null;
+  }[] = [];
+
+  /* ── 数据依赖边 ──
    *
-   * 与「执行顺序」分开算。顺序边由前端按节点数组顺序连；依赖边来自
-   * 「谁写了 X、谁又读了 X」。
-   *
-   * `output.*` 的写入者被收进 output 汇总节点，所以来源 id 要映射成
-   * `__output__`，否则边会指向一个不存在的节点。
+   * 与「执行顺序」无关：依赖来自「谁写了 X、谁又读了 X」。
    */
   const writers = new Map<string, string[]>();
   for (const { id, stmt } of flat) {
-    /*
-     * `stmtIO` 返回 Result —— 遇到没处理过的 AST 节点会给出错误。
-     * 运行期**不抛**：把错误交给调用方（路由转成 400 / 编辑器显示）。
-     */
     const io = stmtIO(stmt);
     if (io.isErr()) {
       return err(`无法计算字段依赖（语句 #${id}）：${io.error}`);
     }
     for (const w of io.value.writes) {
-      const nodeId = w.startsWith("output.") ? "__output__" : id;
       const list = writers.get(w) ?? [];
-      if (!list.includes(nodeId)) list.push(nodeId);
+      if (!list.includes(id)) list.push(id);
       writers.set(w, list);
     }
   }
@@ -381,37 +390,75 @@ export function astToGraph(file: FlowFile): Result<AstGraph, string> {
   /** `(from, to) → 触发的字段集合`。多个字段走同一条边时合并成一条。 */
   const depMap = new Map<string, { from: string; to: string; fields: string[] }>();
 
+  const addDep = (from: string, to: string, field: string): void => {
+    if (from === to) return;
+    const key = `${from}->${to}`;
+    const hit = depMap.get(key);
+    if (hit) {
+      if (!hit.fields.includes(field)) hit.fields.push(field);
+    } else {
+      depMap.set(key, { from, to, fields: [field] });
+    }
+  };
+
+  const inputKeys = new Set<string>();
+
   for (const { id: stmtId, stmt } of flat) {
     const io = stmtIO(stmt);
     if (io.isErr()) {
       return err(`无法计算字段依赖（语句 #${stmtId}）：${io.error}`);
     }
-    const reads = io.value.reads;
-    /* 语句自身的节点 id（output 赋值归到汇总节点） */
-    const toId = stmt.kind === "assign" && stmt.targets.every((t) => t.path.startsWith("output."))
-      ? "__output__"
-      : stmtId;
 
-    for (const f of reads) {
-      const prod = producerOf(f, writers);
-      if (!prod || prod === toId) continue;
-
-      const key = `${prod}->${toId}`;
-      const hit = depMap.get(key);
-      if (hit) {
-        if (!hit.fields.includes(f)) hit.fields.push(f);
-      } else {
-        depMap.set(key, { from: prod, to: toId, fields: [f] });
+    for (const f of io.value.reads) {
+      /*
+       * `input.*` 没有生产者语句 —— 它的来源是**虚拟的 input 节点**。
+       */
+      if (f === "input" || f.startsWith("input.")) {
+        inputKeys.add(f);
+        addDep("__input__", stmtId, f);
+        continue;
       }
+      const prod = producerOf(f, writers);
+      if (prod) addDep(prod, stmtId, f);
+    }
+
+    /* 写 `output.*` 的语句 → output 虚拟节点 */
+    for (const w of io.value.writes) {
+      if (w.startsWith("output.")) addDep(stmtId, "__output__", w);
     }
   }
 
   /*
-   * 生成源码文本时如果有不可表达的片段（比如模板正文同时含两种引号），
-   * 整份图都不该返回 —— 节点上显示的会是空字符串，用户点开编辑框
-   * 看不到真实内容。
+   * 两个虚拟节点只在**被用到**时生成：
+   * 没有 `input.*` 读取就不画 input，没有 `output.*` 写入就不画 output。
    */
-  if (errors.length > 0) return err(errors.join("；"));
+  if (inputKeys.size > 0) {
+    const keys = [...inputKeys].sort();
+    nodes.push({
+      id: "__input__",
+      kind: "input",
+      label: "input",
+      detail: `${keys.length} 个入参`,
+      cond: null,
+      editable: [],
+      content: {},
+      fields: keys.map((k) => ({ key: k, stmt: null })),
+    });
+  }
+
+  if (outputFields.length > 0) {
+    const keys = [...new Set(outputFields.map((f) => f.key))];
+    nodes.push({
+      id: "__output__",
+      kind: "output",
+      label: "output",
+      detail: `${keys.length} 个响应字段 / ${outputFields.length} 条赋值`,
+      cond: null,
+      editable: [],
+      content: {},
+      fields: outputFields,
+    });
+  }
 
   return ok({ nodes, conds, deps: [...depMap.values()] });
 }
