@@ -14,7 +14,7 @@ export interface DeclaredFlow<Ctx = unknown> {
   readonly nodes: readonly AnyNode<Ctx>[];
   readonly requiredOutputs?: readonly string[];
   /**
-   * 权威字段类型表（由 `collectFieldTypes` 产出）。
+   * 权威字段类型表（来自 `flow.fieldTypes`，lower 时冻结）。
    *
    * 有它时 `compileFlow` 直接用它，不再从节点的 zod outputs 反推 ——
    * 保证「字段是什么类型」全链路只有一份答案。

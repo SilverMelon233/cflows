@@ -41,6 +41,7 @@
 
 import { expandUse, type ExpandError, type ExpandResult, type FileReader } from "./preprocess.js";
 import { parseMacros, type MacroDef, type MacrosParseError } from "./macros.js";
+import { findInlineText } from "./inline-text.js";
 
 /** 包里的一个文件（路径相对于包根，用 `/` 分隔）。 */
 export interface PackageFile {
@@ -180,28 +181,17 @@ export function assemblePackage(pkg: FlowPackage): AssembleResult {
   }
 
   /*
-   * **禁止主文件里内联 prompt 语句。**
+   * **禁止主文件里出现任何内联文本**（prompt 正文、宏定义）。
    *
-   * 新格式规定：所有 prompt 必须是 `prompts/*.prompt` 文件。主文件里写
-   * `prompt.x = prompt '''...'''` 会把「一段可独立编辑的提示词」埋在
-   * flow 源码里 —— 编辑器看不到、没法单文件版本化。
+   * 判据与报错文案都在 `findInlineText` 里 —— 单文件编译（没有包）走的是
+   * 同一个函数，两边规则必须一致，不能一处拦一处放。
    *
-   * ## 为什么检查放在这里而不是 checker
-   *
-   * `use "x.prompt" as x` 展开后**也是** `prompt.x = prompt '''...'''`
-   * 的形态，checker 在 AST 层看不出「这行是手写的还是 use 生成的」。
-   * 这里能——只扫**主文件原文**，`use` 的产物在它之后才拼进来。
+   * 放在装配层而不是 checker：`use "x.prompt" as x` 展开后**也是**
+   * `prompt.x = prompt '''...'''` 的形态，checker 在 AST 层分不清
+   * 「手写」与「装配产物」。这里只扫主文件原文，天然分得清。
    */
-  for (const [i, line] of main.split("\n").entries()) {
-    if (/^[ \t]*prompt\.[A-Za-z_]\w*\s*=\s*prompt\b/.test(line)) {
-      errors.push({
-        file: mainPath,
-        line: i + 1,
-        message:
-          "内联 prompt 已禁止：把正文移到 prompts/<名字>.prompt 文件，" +
-          "然后直接引用 prompt.<名字>（文件里的 ${...} 插值照常工作）",
-      });
-    }
+  for (const issue of findInlineText(main)) {
+    errors.push({ file: mainPath, line: issue.line, message: issue.message });
   }
 
   /*

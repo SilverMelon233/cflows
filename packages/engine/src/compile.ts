@@ -184,7 +184,7 @@ export interface FlowDef<Ctx = unknown> {
   readonly exposes: readonly string[];
   readonly requiredOutputs?: readonly string[];
   /**
-   * **权威字段类型表**（由 `collectFieldTypes` 算出）。
+   * **权威字段类型表**（`flow.fieldTypes`，checker 不动点推导的结果）。
    *
    * ## 为什么需要
    *
@@ -482,7 +482,7 @@ export function compileFlow<Ctx = unknown>(
   /*
    * 类型一致性：**有权威类型表时不再自己比对**。
    *
-   * 冲突已经在 `TypeEnv.declare()`（`collectFieldTypes` 内部）报过了 ——
+   * 冲突已经在 `TypeEnv.declare()`（checker 的不动点推导内部）报过了 ——
    * 那才是唯一判定处。这里再比一遍等于维护第二套规则，两边迟早不一致。
    *
    * 只有「没有权威表」的调用路径（直接构造 FlowDef / 测试手写节点）
@@ -541,7 +541,7 @@ export function compileFlow<Ctx = unknown>(
        */
       /*
        * 所有输入的类型都是**真实类型**（prompt 也一样 —— 它的输入类型由
-       * `collectFieldTypes` 算好后经 `ctx.fieldTypes` 传入，没有占位）。
+       * `flow.fieldTypes` 经 lower 冻结后传入，没有占位）。
        *
        * 所以这里统一按真类型比对，prompt 不再豁免。
        */

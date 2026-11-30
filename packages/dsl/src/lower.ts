@@ -740,6 +740,26 @@ class Lowerer {
       if (k.startsWith("output.")) outputs[k] = t;
     }
 
+    /*
+     * **冻结全字段类型表**（checker 不动点推导的收敛结果）。
+     *
+     * 运行期从库里读出来的定义没有源码，重跑不了 checker —— 引擎若自己
+     * 再推一遍就是第二套实现（单遍 vs 不动点，结论会不同）。所以这里
+     * 把类型表随定义一起存下来，运行期只读。
+     *
+     * 额外补两条 lower 自己引入的别名：
+     *
+     *   `__out.x`  ← `output.x`   赋值目标被重定向到内部字段
+     *
+     * 不补的话 materialize 查 `__out.text` 会落空 —— checker 只知道
+     * `output.text`，重定向是 lower 的事。
+     */
+    const fieldTypes: Record<string, FieldType> = Object.fromEntries(this.types);
+    for (const [resp, inner] of this.responseTargets) {
+      const t = this.types.get(resp);
+      if (t) fieldTypes[inner] = t;
+    }
+
     return {
       flow: {
         name: this.opts.name,
@@ -748,6 +768,7 @@ class Lowerer {
         outputs,
         requiredOutputs: Object.keys(outputs),
         nodes: this.nodes,
+        fieldTypes,
         ...(this.macros.size > 0
           ? {
               macros: Object.fromEntries(

@@ -7,8 +7,8 @@
  *
  *     StoredFlow（数据库里的定义） → buildNodes → DeclaredFlow
  *
- * `buildNodes` 内部先 `collectFieldTypes`（统一 TypeEnv 推导全部字段类型）
- * 再物化 —— 所以执行节点的输入类型是**真实的**，不是占位。
+ * `buildNodes` 读 `flow.fieldTypes`（checker 不动点推导的冻结结果）再物化
+ * —— 所以执行节点的输入类型是**真实的**，不是占位。
  *
  * ## 曾经的 YAML 测试快照已删除
  *

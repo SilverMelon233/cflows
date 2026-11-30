@@ -31,6 +31,7 @@ export {
   type FlowPackage,
   type PackageFile,
 } from "./package.js";
+export { findInlineText, type InlineTextIssue } from "./inline-text.js";
 export {
   parseMacros,
   emitMacros,

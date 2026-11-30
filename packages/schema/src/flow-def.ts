@@ -298,7 +298,7 @@ export const StoredNodeSchema = z.discriminatedUnion("kind", [
      * ## 目标类型
      *
      * 与 `assign` 一样，目标字段必须**已有类型**（由生产者或契约定义），
-     * 表达式的推导类型要与它一致 —— 那是 `collectFieldTypes` 的事。
+     * 表达式的推导类型要与它一致 —— 那是 checker 不动点推导的事。
      */
     expr: z.record(z.string(), z.unknown()).nullish(),
   }),
@@ -322,6 +322,25 @@ export const StoredFlowSchema = z.object({
   outputs: z.record(z.string(), FieldTypeSchema).nullish(),
   requiredOutputs: z.array(z.string()).nullish(),
   nodes: z.array(StoredNodeSchema).min(1),
+  /**
+   * **全字段类型表**（checker 的不动点推导收敛结果）。
+   *
+   * ## 为什么存在 StoredFlow 里
+   *
+   * 类型推导有且只有一处权威：`checkFlow` 的 `TypeEnv.fixpoint()`。
+   * 但运行期拿到的是**从库里反序列化的 StoredFlow** —— 它没有源码、
+   * 没法重跑 checker。如果引擎自己再推一遍，就必然出现两套实现：
+   *
+   *     b = [];            ← 不动点能从 output.tags 反推出 array<str>
+   *     output.tags = b;     单遍扫描推不出，报「元素类型未定」
+   *
+   * 实测就是这条：源码检查通过、物化却失败。
+   *
+   * 所以 lower 时就把收敛结果**冻结进定义**，运行期只读不算 ——
+   * 存进库的是哪份类型，跑的就是哪份，不可能漂移。
+   */
+  fieldTypes: z.record(z.string(), FieldTypeSchema).nullish(),
+
   /*
    * 模板宏：`helper name(params)` 的定义。
    *

@@ -5,15 +5,19 @@
  *
  * 改造前同一个「字段是什么类型」有三份独立答案：
  *
- *   `flow/checker.ts`       this.types         （`.flow` 源码层，有冲突检查）
- *   `engine/field-types.ts` collectFieldTypes  （引擎层，裸 set，无冲突检查）
- *   `engine/compile.ts`     producers Map      （节点层，事后查 type-mismatch）
+ *   `dsl/checker.ts`       this.types        （`.flow` 源码层，唯一权威）
+ *   `engine/compile.ts`    producers Map     （节点层，事后查 type-mismatch）
  *
- * 三张表各自演进，就会出现「checker 认为 x 是 int、collectFieldTypes 认为
+ * 两张表各自演进，就会出现「checker 认为 x 是 int、编译期认为
  * x 是 str」—— 成熟编译器只有**一张**表，任何两处不一致立刻报错。
  *
- * 这个文件就是那张表。三个消费者都通过它读写，写入口只有一个
- * `declare()`，冲突检测集中在一处。
+ * 这个文件就是那张表。写入口只有一个 `declare()`，冲突检测集中在一处。
+ *
+ * ## 收敛结果怎么到运行期
+ *
+ * 运行期拿到的是从库里反序列化的 `StoredFlow`，没有源码、重跑不了
+ * checker。所以 `lowerFlow` 把收敛后的表**冻结进 `StoredFlow.fieldTypes`**，
+ * 运行期直接读 —— 不再有第二套推导。
  *
  * ## 算法：不动点迭代 + unification
  *
@@ -474,7 +478,16 @@ export class TypeEnv {
      * 不动点迭代的全部意义就是消除顺序依赖，所以这里必须合一：
      * `?1` 会被绑到 `int`，字段类型随之变成 `array<int>`。
      */
-    const u = unify(prev, final, this.resolve);
+    /*
+     * 用 `unifyTypes` 而不是裸 `unify` —— 后者是纯函数，**不写回绑定**。
+     *
+     * 这正是「`b = []; output.tags = b;` 报元素类型未定」的根因：
+     * 合一算出 `array<str>`，但 `?0 := str` 没落到 `bound` 里，下一轮
+     * 重新解 `b` 仍然是 `array<?0>`，永远解不出来。
+     *
+     * `unifyTypes` 会递归 `bind`，把结构里的变量真正定下来。
+     */
+    const u = this.unifyTypes(prev, final);
     if (!u.ok) {
       if (this.conflicts.has(field)) return null;
       const conflict: DeclareConflict = {

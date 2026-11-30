@@ -126,13 +126,13 @@ export function functionNames(): string[] {
 /* ══════════════ 供编译期使用的 resolver ══════════════ */
 
 /**
- * 交给 `collectFieldTypes` 的解析器。
+ * 函数声明的解析器（宿主注入）。
  *
  * 引擎内部不直接 import 注册表（那样等于引擎绑定「全局可变状态」，
  * 同一进程里想跑两套互不干扰的 flow 就做不到）。所以显式传入：
  *
  * ```ts
- * collectFieldTypes(flow, contract, functionResolver());
+ * toDeclared(flow, { resolveFunction: functionResolver() });
  * ```
  */
 export function functionResolver(): (name: string) => FunctionSpec | undefined {

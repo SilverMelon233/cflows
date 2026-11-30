@@ -108,7 +108,7 @@ class Checker {
   /**
    * 类型环境 —— **唯一的类型事实来源**。
    *
-   * 改造前三套表并存（checker 的 types / collectFieldTypes / compile 的
+   * 改造前三套表并存（checker 的 types / 引擎侧独立推导 / compile 的
    * producers），三者互不校验。现在统一到 TypeEnv：写入口只有 `declare()`，
    * 冲突检测、可空性合并、不动点迭代都在那一处。
    */

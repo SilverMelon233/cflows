@@ -9,7 +9,6 @@ import { getFunction } from "./functions.js";
 import { expandBlocks } from "@silvermelon233/cflows-schema";
 import { lookupFunction } from "./fn-lookup.js";
 import {
-  collectFieldTypes,
   resolveInTable,
   UNRESOLVED,
   sameShape,
@@ -46,7 +45,7 @@ export interface MaterializeContext {
     readonly output: Record<string, import("@silvermelon233/cflows-schema").FieldType>;
   };
   /**
-   * 全字段类型表（由 `collectFieldTypes` 先算好）。
+   * 全字段类型表（来自 `flow.fieldTypes`，checker 不动点推导的冻结结果）。
    *
    * 有它之后，prompt 的输入类型可以填**真实类型**而不是占位 ——
    * 这是「先收集类型、再物化」的顺序带来的首要收益。
@@ -162,8 +161,8 @@ export function deriveOutputs(
  *
  * 两步是有顺序的，而且第二步依赖第一步：
  *
- *   ① collectFieldTypes  从定义算出全字段类型（outputs 不依赖其他节点）
- *   ② materialize        拿着类型表物化 —— prompt 才能拿到真实类型
+ *   ① 读 flow.fieldTypes  类型表随定义存下来（checker 算好后由 lower 冻结）
+ *   ② materialize         拿着类型表物化 —— prompt 才能拿到真实类型
  *
  * 如果让调用方自己拼，很容易漏掉第一步（编出来的节点 prompt 输入全是
  * 占位类型，compile 就查不出类型错误）。所以只暴露这一个入口。
@@ -174,13 +173,38 @@ export function buildNodes(
   flow: StoredFlow,
   ctx: MaterializeContext = {},
 ): Result<{ nodes: AnyNode<unknown>[]; fieldTypes: ReadonlyMap<string, FieldType> }, MaterializeError> {
-  const table = collectFieldTypes(flow, ctx.contract, ctx.resolveFunction ?? defaultResolveFunction);
-  if (table.issues.length > 0) {
-    return err({ flow: flow.name, issues: table.issues });
+  /*
+   * **类型表只有一个来源：`flow.fieldTypes`。**
+   *
+   * 它在 lower 时由 checker 的不动点推导算出、随定义一起冻结（见
+   * `lowerFlow`）。运行期拿到的是从库里反序列化的定义，没有源码 ——
+   * 所以这里**不重算**，只读。
+   *
+   * 早先这里调 `collectFieldTypes` 重算一遍，那是引擎层的第二套推导：
+   * 单遍扫描、按节点顺序，做不到不动点，也没法从目标反推右值。于是
+   * 同一份 flow 会得到两种结论：
+   *
+   *     b = [];            ← checker 从 output.tags 反推出 array<str>
+   *     output.tags = b;     引擎单遍扫到 b 时还不知道，报「元素类型未定」
+   *
+   * 两套实现必然漂移，所以删掉补算 —— 缺表就是错，不再兜底。
+   */
+  const fieldTypes = flow.fieldTypes;
+  if (!fieldTypes) {
+    return err({
+      flow: flow.name,
+      issues: [
+        "定义里没有 fieldTypes（类型表）。" +
+          "它由 checkFlow 的不动点推导产出、经 lowerFlow 冻结进定义 —— " +
+          "缺它说明这份定义不是走编译链生成的（手搓或旧数据）。",
+      ],
+    });
   }
-  return materialize(flow, { ...ctx, fieldTypes: table.types }).map((nodes) => ({
+
+  const table: ReadonlyMap<string, FieldType> = new Map(Object.entries(fieldTypes));
+  return materialize(flow, { ...ctx, fieldTypes: table }).map((nodes) => ({
     nodes,
-    fieldTypes: table.types,
+    fieldTypes: table,
   }));
 }
 
@@ -448,7 +472,7 @@ function materializeNode(
        *
        * ## 类型必须是真实的
        *
-       * 每条引用的类型都用 `ctx.fieldTypes`（由 `collectFieldTypes` 预先
+       * 每条引用的类型都用 `ctx.fieldTypes`（来自 `flow.fieldTypes`，lower 时冻结好
        * 算好）按最长前缀下钻得到，**没有任何占位**。
        *
        * 为什么不允许占位：占位意味着 compile 必须跳过类型校验，于是
@@ -459,7 +483,7 @@ function materializeNode(
        */
       if (!ctx.fieldTypes) {
         issues.push(
-          `节点 ${n.id}（prompt）缺少字段类型表 —— 必须先调 collectFieldTypes，` +
+          `节点 ${n.id}（prompt）缺少字段类型表 —— 定义的 fieldTypes 不见了，` +
             `再把结果作为 ctx.fieldTypes 传入。prompt 的输入类型不能靠占位推导。`,
         );
         return null;
@@ -683,7 +707,7 @@ function materializeNode(
       const typeTable = ctx.fieldTypes;
       if (!typeTable) {
         issues.push(
-          `节点 ${n.id}（assign）缺少字段类型表 —— 必须先调 collectFieldTypes`,
+          `节点 ${n.id}（assign）缺少字段类型表 —— 定义的 fieldTypes 不见了`,
         );
         return null;
       }

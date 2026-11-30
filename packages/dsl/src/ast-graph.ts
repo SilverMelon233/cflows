@@ -176,7 +176,7 @@ function classify(v: Expr | { kind: string }): { kind: AstNode["kind"]; detail: 
  *
  * **每个类别都有自己的编辑器**：
  *
- *   prompt  模板正文
+ *   prompt  只读（正文在 prompts/*.prompt 文件里，不在 .flow）
  *   llm     profile
  *   cond    条件文本
  *   fail    模式 + 消息
@@ -187,8 +187,14 @@ function classify(v: Expr | { kind: string }): { kind: AstNode["kind"]; detail: 
 function editableOf(kind: AstNode["kind"]): string[] {
   const base = ["removeStmt"];
   switch (kind) {
+    /*
+     * prompt 节点**正文不可在 .flow 里改** —— 它来自 `prompts/*.prompt`
+     * 文件。所以这里不给任何正文编辑操作：改提示词去编辑那个文件。
+     *
+     * 仍允许删语句（删掉「读取该 prompt」的赋值），但改正文必须走文件。
+     */
     case "prompt":
-      return ["setPromptBody", "setExpr", ...base];
+      return [...base];
     case "llm":
       return ["setLlmProfile", "setExpr", ...base];
     case "fail":
