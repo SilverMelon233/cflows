@@ -186,7 +186,7 @@ class Lowerer {
       case "fail":
         this.lowerFail(s, when);
         return;
-      case "helper":
+      case "prompt_macro":
         /*
          * 宏定义不产生节点 —— 它是纯文本替换，运行期由模板渲染器查表。
          * 宏表随 `lowerFlow` 的返回值一起交给上层（见 LowerResult.macros）。

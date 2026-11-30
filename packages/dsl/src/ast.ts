@@ -414,13 +414,13 @@ export function nonNullOf(e: Expr): boolean {
 /* ══════════════ 语句 ══════════════ */
 
 export type Stmt =
-  | HelperStmt
+  | PromptMacroStmt
   | AssignStmt
   | IfStmt
   | FailStmt;
 
 /**
- * `helper planLine(plan) { ... }` —— **模板局部函数定义**。
+ * `prompt_macro planLine(plan) { ... }` —— **模板局部函数定义**。
  *
  * ## 为什么是顶层语句
  *
@@ -444,8 +444,8 @@ export type Stmt =
  *
  * 全局：同一 `.flow` 文件里所有 prompt 都能调用，与定义位置无关。
  */
-export interface HelperStmt extends Node {
-  readonly kind: "helper";
+export interface PromptMacroStmt extends Node {
+  readonly kind: "prompt_macro";
   readonly name: string;
   readonly params: readonly string[];
   /** 函数体（模板片段，可含 `${...}`）。 */

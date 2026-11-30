@@ -61,11 +61,11 @@ test("use ... as：内容变成 prompt 变量", () => {
 
 test("use（不带 as）：内容直接内联", () => {
   const r = expandUse(`use "macros.flow"\noutput.text = prompt \`x\`;`, {
-    reader: memReader({ "macros.flow": 'helper a(x) \'\'\'A${x}\'\'\';' }),
+    reader: memReader({ "macros.flow": 'prompt_macro a(x) \'\'\'A${x}\'\'\';' }),
   });
 
   assert.deepEqual(r.errors, []);
-  assert.match(r.source, /helper a\(x\)/);
+  assert.match(r.source, /prompt_macro a\(x\)/);
 });
 
 /* ══════════════ 二、错误处理 ══════════════ */

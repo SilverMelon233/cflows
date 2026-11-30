@@ -37,7 +37,7 @@ import type {
   Expr,
   FailStmt,
   FlowFile,
-  HelperStmt,
+  PromptMacroStmt,
   IfStmt,
   Pos,
   Stmt,
@@ -342,10 +342,10 @@ function stmt(s: Stmt, depth: number, ctx: EmitCtx): string[] {
 
   switch (s.kind) {
 
-    case "helper": {
+    case "prompt_macro": {
       if (ctx.comments) out.push(`${pad}# 模板宏：${s.name}(${s.params.join(", ")})`);
       const body = templateMacroBody(s.body);
-      out.push(`${pad}helper ${s.name}(${s.params.join(", ")}) ${body};`);
+      out.push(`${pad}prompt_macro ${s.name}(${s.params.join(", ")}) ${body};`);
       return out;
     }
 

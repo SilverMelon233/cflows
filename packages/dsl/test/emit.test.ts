@@ -218,10 +218,10 @@ test("往返：helper 宏定义（定义本身）", () => {
    * 用例避开它，别把两件事混在一个测试里。
    */
   const emitted = assertEquivalent(`
-helper fmtLine(name) \`- \${name}\`;
+prompt_macro fmtLine(name) \`- \${name}\`;
 output.text = prompt \`x\`;
 `);
-  assert.match(emitted, /helper fmtLine\(name\)/, "宏定义应当被生成回来");
+  assert.match(emitted, /prompt_macro fmtLine\(name\)/, "宏定义应当被生成回来");
 });
 
 /* ══════════════ 六、fail ══════════════ */
@@ -255,7 +255,7 @@ test("生成注释：默认关闭、可显式开启", () => {
 
 test("stmtRanges：区间能覆盖全部语句且不重叠", () => {
   const p = parseFlow(`
-helper a(x) \`A\`;
+prompt_macro a(x) \`A\`;
 output.n = len(input.tags);
 if input.score > 0: output.ok = true;
 if !(input.score > 0): output.ok = false;

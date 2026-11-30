@@ -19,7 +19,7 @@
  * ```text
  * 赋值（assign）       恰好 1 个 worker 节点
  * fail                 恰好 1 个 fail 节点
- * helper 定义          恰好 0 个节点
+ * prompt_macro 定义    恰好 0 个节点
  * if                   0 个（条件压到底下那条语句上）
  * ```
  *
@@ -122,13 +122,13 @@ test("不变量：fail 产出恰好 1 个 fail 节点", () => {
   assert.equal(workers[0]!.kind, "fail");
 });
 
-/* ══════════════ ③ helper 定义 = 0 个节点 ══════════════ */
+/* ══════════════ ③ prompt_macro 定义 = 0 个节点 ══════════════ */
 
-test("不变量：helper 定义产出 0 个节点", () => {
-  const { workers } = lower(`helper h(x) \`-\${x}\`;\noutput.reply = "y";`);
+test("不变量：prompt_macro 定义产出 0 个节点", () => {
+  const { workers } = lower(`prompt_macro h(x) \`-\${x}\`;\noutput.reply = "y";`);
 
   /* 只有那条 output 赋值的节点 */
-  assert.equal(workers.length, 1, `helper 不该产出节点，实际 ${workers.length} 个`);
+  assert.equal(workers.length, 1, `prompt_macro 不该产出节点，实际 ${workers.length} 个`);
   assert.equal(workers[0]!.kind, "assign");
 });
 
@@ -167,7 +167,7 @@ test("不变量：output 汇聚节点至多 1 个", () => {
 });
 
 test("不变量：没有 output.* 赋值时，不产生 output 节点", () => {
-  const { outputs } = lower(`helper h(x) \`-\${x}\`;\nn = len(input.tags);`);
+  const { outputs } = lower(`prompt_macro h(x) \`-\${x}\`;\nn = len(input.tags);`);
   assert.equal(outputs.length, 0);
 });
 

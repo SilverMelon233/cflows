@@ -73,7 +73,7 @@ export interface TemplateCheckContext {
   readonly fieldType: (path: string) => FieldType | null;
   /** `.format(name = expr)` 声明的别名（名字 → 类型）。 */
   readonly aliases?: ReadonlyMap<string, FieldType>;
-  /** 宏表（`.flow` 顶层 `helper` 定义）。 */
+  /** 宏表（`.flow` 顶层 `prompt_macro` 定义）。 */
   readonly macros?: ReadonlyMap<string, unknown>;
 }
 
@@ -206,6 +206,18 @@ function helperRefIssues(
       }
       continue;
     }
+
+    /*
+     * **宏（`prompt_macro`）** —— 纯文本替换，不是 helper。
+     *
+     * 它没有类型声明（不需要），渲染时由 `checkTemplate` 展开宏体、
+     * 逐个检查宏体里的插值。所以这里**不报未知名字**，直接放行。
+     *
+     * 早先漏了这一条：宏能通过解析、也能正常渲染，但检查阶段会报
+     * 「未知函数或 helper」—— 只要有人真的调用宏就编译不过。
+     * （`reply_planned.flow` 里的 4 个宏恰好都没有调用点，才一直没暴露。）
+     */
+    if (ctx.macros?.has(call.helper)) continue;
 
     const types = helperTypeOf(call.helper) ?? helperTypesAll().get(call.helper);
 

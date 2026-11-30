@@ -33,7 +33,7 @@ import type {
   Pos,
   Stmt,
   TypeExpr,
-  HelperStmt,
+  PromptMacroStmt,
   ArithExpr,
   FieldRef,
 } from "./ast.js";
@@ -158,7 +158,9 @@ class FlowParser extends EmbeddedActionsParser {
      *   input . <ident>         → 路径赋值
      *   input . <ident> = ...   → 路径赋值
      */
-    if (isKw(this.LA(1), "helper")) return this.subTyped<HelperStmt>(this.helperStmt);
+    if (isKw(this.LA(1), "prompt_macro")) {
+      return this.subTyped<PromptMacroStmt>(this.promptMacroStmt);
+    }
     if (isKw(this.LA(1), "if")) return this.subTyped<IfStmt>(this.ifStmt);
     if (isKw(this.LA(1), "fail")) return this.subTyped<FailStmt>(this.failStmt);
     return this.subTyped<AssignStmt>(this.assignStmt);
@@ -185,8 +187,8 @@ class FlowParser extends EmbeddedActionsParser {
    *
    * 顺便消除了「正文里混着 `{` `}` 要配平」的问题 —— 定界符就是边界。
    */
-  private helperStmt = this.RULE("helperStmt", (): HelperStmt => {
-    const start = this.CONSUME(IdentTok); /* helper 关键字 */
+  private promptMacroStmt = this.RULE("promptMacroStmt", (): PromptMacroStmt => {
+    const start = this.CONSUME(IdentTok); /* prompt_macro 关键字 */
     const nameTok = this.CONSUME2(IdentTok);
     this.CONSUME(LParenTok);
     const params: string[] = [];
@@ -208,7 +210,7 @@ class FlowParser extends EmbeddedActionsParser {
 
     if (isPunct(this.LA(1), "Semicolon")) this.CONSUME(SemicolonTok);
 
-    return { kind: "helper", name: nameTok.image, params, body, pos: posOf(start) };
+    return { kind: "prompt_macro", name: nameTok.image, params, body, pos: posOf(start) };
   });
 
   

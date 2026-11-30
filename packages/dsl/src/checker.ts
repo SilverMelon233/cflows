@@ -331,7 +331,7 @@ class Checker {
       case "fail":
         /* fail 不产出字段 */
         return;
-      case "helper":
+      case "prompt_macro":
         /*
          * 宏不产出字段、不参与类型 —— 它是纯文本替换。
          * 宏体在**调用点**展开检查（见 template-render 的 checkTemplate）。
@@ -751,7 +751,7 @@ class Checker {
       case "fail":
         this.verifyFail(s);
         return;
-      case "helper":
+      case "prompt_macro":
         /* 宏体在调用点展开检查，这里不单独检查 */
         return;
     }
