@@ -17,6 +17,19 @@ import {
   Z3UnavailableError,
 } from "../src/coverage.ts";
 
+/**
+ * 解包 z3 证明的 `ResultAsync`。
+ *
+ * 这些 API 现在返回 `ResultAsync<T, Z3UnavailableError>` —— 环境故障
+ * （z3 加载不了）与「证明失败」分开。测试里环境正常，所以直接失败断言。
+ */
+async function unz3<T>(r: Promise<import("neverthrow").Result<T, unknown>>): Promise<T> {
+  const v = await r;
+  if (v.isErr()) throw new Error(`z3 不可用：${String(v.error)}`);
+  return v.value;
+}
+
+
 const table = { score: z.number().int(), kind: z.string() } as never;
 
 test("z3 初始化：模块导入即开始（eager），首次调用无需额外等待数秒", async () => {
@@ -28,13 +41,13 @@ test("z3 初始化：模块导入即开始（eager），首次调用无需额外
    * （机器快慢差异大），所以只断言第一次调用能在合理时间完成。
    */
   const t0 = Date.now();
-  const r = await proveExhaustive({
+  const r = await unz3(proveExhaustive({
     table,
     producers: [
       { id: "a", when: { field: "score", op: "gt", value: 0 } },
       { id: "b", when: { not: { field: "score", op: "gt", value: 0 } } },
     ],
-  } as never);
+  } as never));
   const ms = Date.now() - t0;
 
   assert.equal(r.exhaustive, true, "应当证明完备");
@@ -42,16 +55,16 @@ test("z3 初始化：模块导入即开始（eager），首次调用无需额外
 });
 
 test("z3 求解：互斥与可达性正常", async () => {
-  const mx = await proveMutualExclusion({
+  const mx = await unz3(proveMutualExclusion({
     table,
     producers: [
       { id: "a", when: { field: "kind", op: "eq", value: "x" } },
       { id: "b", when: { field: "kind", op: "eq", value: "y" } },
     ],
-  } as never);
+  } as never));
   assert.equal(mx.exclusive, true);
 
-  const cov = await verifyCoverage({
+  const cov = await unz3(verifyCoverage({
     table,
     field: "out",
     producers: [{ id: "p", when: undefined, requires: ["score"] }],
@@ -60,7 +73,7 @@ test("z3 求解：互斥与可达性正常", async () => {
       ["score", []],
     ]),
     seeds: new Set(["score"]),
-  } as never);
+  } as never));
   assert.equal(cov.proved, true);
 });
 
@@ -86,13 +99,13 @@ const arrTable = {
  * 编码依据：`member(m) → ¬empty`（见 coverage.ts 的 memberOf）。
  */
 test("isEmpty：与 elementOf 互斥（空 ⇏ 有成员）", async () => {
-  const r = await proveMutualExclusion({
+  const r = await unz3(proveMutualExclusion({
     table: arrTable,
     producers: [
       { id: "empty", when: { field: "tags", op: "isEmpty" } },
       { id: "has", when: { field: "tags", op: "elementOf", values: ["a"] } },
     ],
-  } as never);
+  } as never));
   assert.equal(r.exclusive, true, JSON.stringify(r));
 });
 
@@ -103,36 +116,36 @@ test("isEmpty：与 elementOf 互斥（空 ⇏ 有成员）", async () => {
  * 这个方向是**保守**的：编码不声称 `empty ∨ member(a)` 恒真。
  */
 test("isEmpty：与 elementOf 不穷尽（可能非空且无该成员）", async () => {
-  const r = await proveExhaustive({
+  const r = await unz3(proveExhaustive({
     table: arrTable,
     producers: [
       { id: "empty", when: { field: "tags", op: "isEmpty" } },
       { id: "has", when: { field: "tags", op: "elementOf", values: ["a"] } },
     ],
-  } as never);
+  } as never));
   assert.equal(r.exhaustive, false, "存在「非空且无 a」的取值");
 });
 
 /** `isEmpty` 与其否定必然穷尽（排中律）。 */
 test("isEmpty：与自身否定穷尽", async () => {
-  const r = await proveExhaustive({
+  const r = await unz3(proveExhaustive({
     table: arrTable,
     producers: [
       { id: "empty", when: { field: "tags", op: "isEmpty" } },
       { id: "nonempty", when: { not: { field: "tags", op: "isEmpty" } } },
     ],
-  } as never);
+  } as never));
   assert.equal(r.exhaustive, true, JSON.stringify(r));
 });
 
 /** `isEmpty` 与其否定互斥（同一取值不可能既空又非空）。 */
 test("isEmpty：与自身否定互斥", async () => {
-  const r = await proveMutualExclusion({
+  const r = await unz3(proveMutualExclusion({
     table: arrTable,
     producers: [
       { id: "empty", when: { field: "tags", op: "isEmpty" } },
       { id: "nonempty", when: { not: { field: "tags", op: "isEmpty" } } },
     ],
-  } as never);
+  } as never));
   assert.equal(r.exclusive, true, JSON.stringify(r));
 });

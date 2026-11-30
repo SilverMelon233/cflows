@@ -265,14 +265,15 @@ function materializeNode(
     }
 
     case "function": {
-      const spec = getFunction(n.fn);
-      if (!spec) {
+      const specR = getFunction(n.fn);
+      if (specR.isErr()) {
         issues.push(
           `节点 ${n.id} 引用的函数 ${n.fn} 未注册。` +
             `可用函数见 GET /api/v1/functions`,
         );
         return null;
       }
+      const spec = specR.value;
 
       /*
        * 入参：`bind` 的值就是它要读的 world 字段名。

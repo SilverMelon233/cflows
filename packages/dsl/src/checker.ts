@@ -527,7 +527,12 @@ class Checker {
       return;
     }
 
-    const spec = getFunction(v.fn);
+    /*
+     * `getFunction` 返回 Result。这里「未注册」是一条**编译诊断**，
+     * 所以用 `unwrapOr` + 早期返回，比 `match` 更容易读
+     * （match 的两个分支里一个要调 this.err，副作用让链式变难读）。
+     */
+    const spec = getFunction(v.fn).unwrapOr(null);
     if (!spec) {
       this.err(
         v.pos,
@@ -1000,15 +1005,18 @@ class Checker {
       return resolveInTable(this.types, path);
     };
 
-    const helperRet = (name: string): FieldType | null => {
-      const ht = helperTypeOf(name);
-      if (!ht) return null;
-      try {
-        return fromJsonSchema(zod.toJSONSchema(ht.returns as never, { io: "output" }) as unknown);
-      } catch {
-        return null;
-      }
-    };
+    const helperRet = (name: string): FieldType | null =>
+      helperTypeOf(name)
+        .map((ht) => {
+          try {
+            return fromJsonSchema(
+              zod.toJSONSchema(ht.returns as never, { io: "output" }) as unknown,
+            );
+          } catch {
+            return null;
+          }
+        })
+        .unwrapOr(null);
 
     return typeOfAst(parsed.expr, typeOfField, helperRet, env, aliases);
   }
@@ -1098,18 +1106,24 @@ class Checker {
       return;
     }
 
-    const spec = getFunction(v.fn);
-
-    if (!spec) {
-      /* 可能是 helper（helper 不产生节点，只做值变换） */
-      const ht = helperTypeOf(v.fn) ?? helperTypesAll().get(v.fn);
-      if (!ht) {
-        this.err(v.pos, `未知函数或 helper：${v.fn}`);
-        return;
-      }
+    /*
+     * 先找函数，找不到再找 helper（helper 不产生节点，只做值变换）。
+     *
+     * `getFunction` 与 `helperTypeOf` 都返回 Result —— 用 `orElse` 把
+     * 「函数没有，试试 helper」表达成一条链，而不是三层 if 嵌套。
+     */
+    const found = getFunction(v.fn)
+      .map((spec) => ({ kind: "function" as const, spec }))
+      .orElse(() => helperTypeOf(v.fn).map((ht) => ({ kind: "helper" as const, ht })));
+    if (found.isErr()) {
+      this.err(v.pos, `未知函数或 helper：${v.fn}`);
+      return;
+    }
+    if (found.value.kind === "helper") {
       this.verifyHelperArgs(v);
       return;
     }
+    const spec = found.value.spec;
 
     for (const a of v.args) {
       const schema = spec.inputs[a.name];
@@ -1172,15 +1186,18 @@ class Checker {
    * 与模板侧的区别只在「作用域」：这里没有局部变量、没有别名。
    */
   private exprType(e: Expr): FieldType | null {
-    const helperRet = (name: string): FieldType | null => {
-      const ht = helperTypeOf(name);
-      if (!ht) return null;
-      try {
-        return fromJsonSchema(zod.toJSONSchema(ht.returns as never, { io: "output" }) as unknown);
-      } catch {
-        return null;
-      }
-    };
+    const helperRet = (name: string): FieldType | null =>
+      helperTypeOf(name)
+        .map((ht) => {
+          try {
+            return fromJsonSchema(
+              zod.toJSONSchema(ht.returns as never, { io: "output" }) as unknown,
+            );
+          } catch {
+            return null;
+          }
+        })
+        .unwrapOr(null);
     return typeOfAst(
       e,
       (path) => resolveInTable(this.types, path),

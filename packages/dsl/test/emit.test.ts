@@ -25,6 +25,26 @@ import { emitFlow, stmtRanges, condToSource, exprToSource } from "../src/emit.ts
 import type { FlowContract } from "../../schema/src/field-types.ts";
 import type { StoredFlow } from "../../schema/src/flow-def.ts";
 
+/**
+ * `emitFlow` 现在返回 `Result` —— 测试里绝大多数用例期望成功，
+ * 失败时直接让断言失败（比每处 `if (r.isErr())` 干净）。
+ */
+/** 解包 `Result`，失败时让断言失败。 */
+function must<T>(r: { isOk(): boolean; value?: T; error?: string }): T {
+  assert.ok(r.isOk(), r.error ?? "");
+  return r.value as T;
+}
+
+function mustEmit(
+  file: Parameters<typeof emitFlow>[0],
+  options?: Parameters<typeof emitFlow>[1],
+): string {
+  const r = emitFlow(file, options);
+  assert.ok(r.isOk(), r.isErr() ? r.error : "");
+  return r.value;
+}
+
+
 const CONTRACT: FlowContract = {
   input: {
     kind: "object",
@@ -53,7 +73,7 @@ function roundtrip(src: string) {
   const l1 = lowerFlow(p1.file!, { name: "t", checked: c1 });
   assert.deepEqual(l1.errors.map((e) => e.message), [], "原源码应当能 lower");
 
-  const emitted = emitFlow(p1.file!);
+  const emitted = mustEmit(p1.file!);
 
   const p2 = parseFlow(emitted);
   assert.deepEqual(
@@ -234,10 +254,10 @@ if !(input.blocked): fail retryable "可以重试";
 test("生成注释：默认关闭、可显式开启", () => {
   const p = parseFlow(`output.ok = true;\n`);
 
-  const dflt = emitFlow(p.file!);
+  const dflt = mustEmit(p.file!);
   assert.ok(!dflt.includes("#"), `默认不该有注释：\n${dflt}`);
 
-  const withComments = emitFlow(p.file!, { comments: true });
+  const withComments = mustEmit(p.file!, { comments: true });
   assert.match(withComments, /^#/m, "显式开启后应当有注释");
 });
 
@@ -249,8 +269,8 @@ output.n = len(input.tags);
 if input.score > 0: output.ok = true;
 if !(input.score > 0): output.ok = false;
 `);
-  const src = emitFlow(p.file!);
-  const ranges = stmtRanges(p.file!);
+  const src = mustEmit(p.file!);
+  const ranges = must(stmtRanges(p.file!));
 
   assert.equal(ranges.length, p.file!.stmts.length);
   for (let i = 0; i < ranges.length; i++) {
@@ -294,8 +314,8 @@ test("exprToSource：与生成源码逐字一致（含条件）", () => {
   assert.equal(ifStmt.kind, "if");
   const cond = (ifStmt as { cond: unknown }).cond;
 
-  const fromExpr = exprToSource(cond as never);
-  const generated = emitFlow(p.file!);
+  const fromExpr = must(exprToSource(cond as never));
+  const generated = mustEmit(p.file!);
 
   assert.ok(
     generated.includes(`if ${fromExpr}: `),
@@ -308,7 +328,7 @@ test("exprToSource：算术表达式保留必要括号", () => {
   const p = parseFlow(`t = input.a + input.b;\noutput.n = 2 * (t + 1);\n`);
   const s = p.file!.stmts[1]!;
   const val = (s as { value: unknown }).value;
-  const text = exprToSource(val as never);
+  const text = must(exprToSource(val as never));
   /* 必须带括号，否则语义变成 a + b*2 */
   assert.match(text, /^2 \* \(.*\)$/, text);
 });

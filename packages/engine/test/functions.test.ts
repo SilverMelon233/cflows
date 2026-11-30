@@ -35,7 +35,7 @@ test("defineFunction：注册后能查到完整信息", () => {
 
   assert.equal(hasFunction("test.add"), true);
 
-  const got = getFunction("test.add");
+  const got = getFunction("test.add").unwrapOr(null as never);
   assert.ok(got);
   assert.equal(got!.label, "加法");
   assert.deepEqual(Object.keys(got!.inputs), ["a", "b"]);

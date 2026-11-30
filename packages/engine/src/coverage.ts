@@ -9,7 +9,7 @@
  * z3 是 WASM，加载与求解都可能抛，用 `fromPromise` 兜住。
  */
 
-import { fromPromise } from "neverthrow";
+import { ResultAsync, fromPromise } from "neverthrow";
 
 import type { Cond, Literal } from "@silvermelon233/cflows-schema";
 import { OPS, operandOf, otherFieldOf, leftLiteralOf, leftFieldOf } from "@silvermelon233/cflows-schema";
@@ -108,41 +108,43 @@ export class Z3UnavailableError extends Error {
  * 而那时调用方已经在处理「发布流程」，报错会被误读成「flow 有问题」。
  * 更糟的是首次调用要额外等几百毫秒（WASM 初始化），让发布延迟看起来
  * 像是求解慢。
+ */
+
+/**
+ * z3 的加载结果 —— **`ResultAsync`，不是裸 Promise**。
  *
  * eager 的取舍：
- *   - 模块加载即开始初始化 —— 环境坏会在**导入那一刻**暴露
- *   - 初始化是 promise，真正 await 仍在调用点 —— 不阻塞模块加载
+ *   - 模块加载即开始初始化 —— 环境坏会在导入那一刻暴露
+ *   - 初始化是异步的，但**失败用 `Err(Z3UnavailableError)` 表达**，
+ *     与「证明失败」彻底分开
  *   - 因为 z3 是必需依赖，提前付出这个代价是应该的
  *
- * `initZ3()` 仍返回 Promise 而不是顶层 await：本包是 ESM 库，
- * 顶层 await 会让所有消费方都被迫支持（且会阻塞它们的加载）。
+ * ## 为什么不用裸 Promise
+ *
+ * Promise 的失败通道是 rejection —— 那是「异常」，需要 try/catch 或
+ * `.catch` 才能拿到。`ResultAsync` 把失败变成**返回值**，调用方
+ * `.andThen` 链式处理，不需要任何异常机制。
  */
-const z3Ready: Promise<Z3Api> = (async () => {
-  let mod: typeof import("z3-solver");
-  try {
-    mod = await import("z3-solver");
-  } catch (e) {
-    throw new Z3UnavailableError(e);
-  }
-  const { Context } = await mod.init();
-  const Z3 = Context("main");
-  return {
-    Solver: Z3.Solver,
-    Int: Z3.Int,
-    Real: Z3.Real,
-    Bool: Z3.Bool,
-    Or: Z3.Or,
-    And: Z3.And,
-    Not: Z3.Not,
-    Distinct: Z3.Distinct,
-  } as unknown as Z3Api;
-})();
+const z3Ready: ResultAsync<Z3Api, Z3UnavailableError> = ResultAsync.fromPromise(
+  (async () => {
+    const mod = await import("z3-solver");
+    const { Context } = await mod.init();
+    const Z3 = Context("main");
+    return {
+      Solver: Z3.Solver,
+      Int: Z3.Int,
+      Real: Z3.Real,
+      Bool: Z3.Bool,
+      Or: Z3.Or,
+      And: Z3.And,
+      Not: Z3.Not,
+      Distinct: Z3.Distinct,
+    } as unknown as Z3Api;
+  })(),
+  (e) => new Z3UnavailableError(e),
+);
 
-/* 立刻挂上 rejection handler —— 否则「加载失败」会成为未处理的 rejection
- * （Node 默认会在进程退出时打警告，掩盖真正的错误）。失败仍会在 await 时抛出。 */
-z3Ready.catch(() => {});
-
-function getZ3(): Promise<Z3Api> {
+function getZ3(): ResultAsync<Z3Api, Z3UnavailableError> {
   return z3Ready;
 }
 
@@ -164,12 +166,14 @@ interface Codec {
   readonly domain: any[];
 }
 
-export async function verifyCoverage(q: CoverageQuery): Promise<CoverageResult> {
+export function verifyCoverage(
+  q: CoverageQuery,
+): ResultAsync<CoverageResult, Z3UnavailableError> {
   const t0 = Date.now();
 
-  const solved = await fromPromise(
-    (async () => {
-      const Z3 = await getZ3();
+  return getZ3().andThen((Z3) =>
+    fromPromise(
+      (async () => {
       const ctx = new CodecFactory(Z3, q.table);
 
       const allConds = collectConds(q);
@@ -272,25 +276,10 @@ export async function verifyCoverage(q: CoverageQuery): Promise<CoverageResult> 
         counterexample: parts.length > 0 ? parts.join(", ") : "（无法给出具体反例）",
         ...noteList(unencodable),
       };
-    })(),
-    (e) => e,
+      })(),
+      (e) => e as Z3UnavailableError,
+    ),
   );
-
-  if (solved.isErr()) {
-    /*
-     * 环境错误（z3 加载不了）与「证明失败」必须分开。
-     *
-     * 混在一起的话，用户会看到「响应字段 X 无法保证产出：Cannot find
-     * module z3-solver」—— 以为 flow 写错了，实际是依赖没装好。
-     */
-    if (solved.error instanceof Z3UnavailableError) throw solved.error;
-    return {
-      proved: false,
-      ms: Date.now() - t0,
-      counterexample: `z3 求解失败：${solved.error instanceof Error ? solved.error.message : String(solved.error)}`,
-    };
-  }
-  return solved.value;
 }
 
 function collectConds(q: CoverageQuery): Cond[] {
@@ -870,14 +859,14 @@ export interface MutualExclusionResult {
 }
 
 /** 证明给同一字段的多个生产者条件两两互斥。 */
-export async function proveMutualExclusion(
+export function proveMutualExclusion(
   q: MutualExclusionQuery,
-): Promise<MutualExclusionResult> {
+): ResultAsync<MutualExclusionResult, Z3UnavailableError> {
   const t0 = Date.now();
 
-  const solved = await fromPromise(
-    (async () => {
-      const Z3 = await getZ3();
+  return getZ3().andThen((Z3) =>
+    fromPromise(
+      (async () => {
       const ctx = new CodecFactory(Z3, q.table);
 
       for (const p of q.producers) ctx.registerLiterals(p.when);
@@ -930,23 +919,10 @@ export async function proveMutualExclusion(
       }
 
       return { exclusive: true, ms: Date.now() - t0, ...noteList(unencodable) };
-    })(),
-    (e) => e,
+      })(),
+      (e) => e as Z3UnavailableError,
+    ),
   );
-
-  if (solved.isErr()) {
-    if (solved.error instanceof Z3UnavailableError) throw solved.error;
-    return {
-      exclusive: false,
-      conflict: {
-        a: "?",
-        b: "?",
-        witness: `z3 求解失败：${solved.error instanceof Error ? solved.error.message : String(solved.error)}`,
-      },
-      ms: Date.now() - t0,
-    };
-  }
-  return solved.value;
 }
 
 export interface ExhaustiveQuery {
@@ -973,12 +949,14 @@ export interface ExhaustiveResult {
  * 与手写 `findGap` 的区别：后者只检查 enum，int/float/str 一律跳过。
  * 这里用 `Not(Or(...whens))` 求 SAT，任何类型都能查。
  */
-export async function proveExhaustive(q: ExhaustiveQuery): Promise<ExhaustiveResult> {
+export function proveExhaustive(
+  q: ExhaustiveQuery,
+): ResultAsync<ExhaustiveResult, Z3UnavailableError> {
   const t0 = Date.now();
 
-  const solved = await fromPromise(
-    (async () => {
-      const Z3 = await getZ3();
+  return getZ3().andThen((Z3) =>
+    fromPromise(
+      (async () => {
       const ctx = new CodecFactory(Z3, q.table);
 
       for (const p of q.producers) ctx.registerLiterals(p.when);
@@ -1019,19 +997,10 @@ export async function proveExhaustive(q: ExhaustiveQuery): Promise<ExhaustiveRes
         ms: Date.now() - t0,
         ...noteList(unencodable),
       };
-    })(),
-    (e) => e,
+      })(),
+      (e) => e as Z3UnavailableError,
+    ),
   );
-
-  if (solved.isErr()) {
-    if (solved.error instanceof Z3UnavailableError) throw solved.error;
-    return {
-      exhaustive: false,
-      uncovered: `z3 求解失败：${solved.error instanceof Error ? solved.error.message : String(solved.error)}`,
-      ms: Date.now() - t0,
-    };
-  }
-  return solved.value;
 }
 
 /** 把 z3 模型翻译成「字段=取值」的可读形式。 */

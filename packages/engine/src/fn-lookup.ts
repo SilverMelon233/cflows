@@ -16,5 +16,11 @@ import { getFunction } from "./fn-registry.js";
 export function lookupFunction(
   name: string,
 ): { readonly outputs: Readonly<Record<string, unknown>> } | undefined {
-  return getFunction(name);
+  /*
+   * 这个接口的契约就是「返回 undefined 表示没注册」—— 调用方
+   * （materialize 的 outputs 反推）把 undefined 当成「没有权威声明」，
+   * 是正常的省略，不是错误。所以在这里把 Result 折回 undefined。
+   */
+  const r = getFunction(name);
+  return r.isOk() ? r.value : undefined;
 }

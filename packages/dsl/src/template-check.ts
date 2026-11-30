@@ -219,7 +219,7 @@ function helperRefIssues(
      */
     if (ctx.macros?.has(call.helper)) continue;
 
-    const types = helperTypeOf(call.helper) ?? helperTypesAll().get(call.helper);
+    const types = helperTypeOf(call.helper).unwrapOr(helperTypesAll().get(call.helper));
 
     if (!types) {
       /*
@@ -342,9 +342,8 @@ function exprType(
   };
 
   const helperRet = (name: string): FieldType | null => {
-    const ht = helperTypeOf(name) ?? helperTypesAll().get(name);
-    if (!ht) return null;
-    return fromZod(ht.returns as never);
+    const ht = helperTypeOf(name).unwrapOr(helperTypesAll().get(name));
+    return ht ? fromZod(ht.returns as never) : null;
   };
 
   return typeOfAst(

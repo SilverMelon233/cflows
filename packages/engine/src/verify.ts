@@ -19,13 +19,14 @@
  * `Z3UnavailableError` 而不是伪装成「证明失败」。
  */
 
-import { err, ok, type Result } from "neverthrow";
+import { ResultAsync, err, ok, type Result } from "neverthrow";
 
 import { compileFlow, describeCompileError, type CompileError } from "./compile.js";
 import { buildNodes, type MaterializeContext } from "./materialize.js";
 import { bindNodes } from "./nodes.js";
 import type { StoredFlow } from "./store.js";
 import {
+  Z3UnavailableError,
   buildQueries,
   proveExhaustive,
   proveMutualExclusion,
@@ -37,7 +38,15 @@ export interface VerifyError {
   /** 人类可读的原因（含反例 / 缺口 / 冲突节点）。 */
   readonly reason: string;
   /** 失败阶段，便于调用方分类处理。 */
-  readonly stage: "definition" | "graph" | "proof";
+  /**
+   * 失败阶段。
+   *
+   *   env         z3 加载失败 —— **部署问题**，不是 flow 写错
+   *   definition  定义有误（编译不过）
+   *   graph       图结构问题（互斥/穷尽/可达）
+   *   proof       形式化证明发现缺口
+   */
+  readonly stage: "env" | "definition" | "graph" | "proof";
 }
 
 export interface VerifyOptions extends MaterializeContext {
@@ -78,10 +87,14 @@ export async function verifyStoredFlowForPublish(
   /* ② 绑定 + 编译 */
   const bound = bindNodes(built.value.nodes, {
     ctx: {},
-    callLlm: async () => {
-      /* 编译期不会调用模型 —— 这里只是满足类型 */
-      throw new Error("verify 阶段不该调用 LLM");
-    },
+    /*
+     * verify 阶段**不会**调用模型 —— 这里只是满足类型。
+     *
+     * 但如果真的被调到（说明编译流程出了 bug），返回错误而不是 throw：
+     * 运行期不允许抛，调用方拿到的是「这份 flow 在验证阶段尝试调模型」
+     * 这种可读的失败，而不是一个栈。
+     */
+    callLlm: async () => err({ message: "verify 阶段不该调用 LLM", retryable: false }),
     renderPrompt: () => "",
   } as never);
   if (bound.isErr()) {
@@ -127,7 +140,19 @@ export async function verifyStoredFlowForPublish(
   /* ③ 形式化证明 */
   const failures: string[] = [];
   const proof = await proveFlow(compiled.value, built.value.fieldTypes, options.timeoutMs);
-  failures.push(...proof);
+  if (proof.isErr()) {
+    /*
+     * z3 加载失败 —— **环境故障**，不是 flow 的问题。
+     *
+     * 单独一个 stage，让调用方能区分「该改 flow」和「该修部署」。
+     */
+    return err({
+      flow: flow.name,
+      stage: "env",
+      reason: proof.error.message,
+    });
+  }
+  failures.push(...proof.value);
 
   if (failures.length > 0) {
     return err({
@@ -140,7 +165,16 @@ export async function verifyStoredFlowForPublish(
   return ok({ ms: Date.now() - t0 });
 }
 
-/** 跑三组证明，返回失败说明（空数组 = 全部通过）。 */
+/**
+ * 跑三组证明。
+ *
+ * 返回 `ResultAsync<string[], Z3UnavailableError>`：
+ *   Ok(失败说明数组)  空数组 = 全部通过
+ *   Err(z3 加载失败)  **环境故障**，与「flow 写错了」必须分开
+ *
+ * z3 是必需依赖（39MB WASM）。它加载不了时，让用户看到「响应字段 X
+ * 无法保证产出：Cannot find module z3-solver」会误导成 flow 有问题。
+ */
 async function proveFlow(
   compiled: {
     table: Readonly<Record<string, import("@silvermelon233/cflows-schema").FieldType>>;
@@ -149,9 +183,25 @@ async function proveFlow(
   },
   _fieldTypes: ReadonlyMap<string, import("@silvermelon233/cflows-schema").FieldType>,
   _timeoutMs?: number,
-): Promise<string[]> {
+): Promise<Result<string[], Z3UnavailableError>> {
   const failures: string[] = [];
   const table = compiled.table as never;
+
+  /**
+   * 把 `ResultAsync` 的结果并进 `failures`。
+   *
+   * 环境错误（z3 加载不了）**原样上抛** —— 它与「证明失败」是两件事，
+   * 混进 `failures` 会让用户以为 flow 写错了。
+   */
+  const step = async <T>(
+    rAsync: ResultAsync<T, Z3UnavailableError>,
+    onOk: (v: T) => void,
+  ): Promise<Z3UnavailableError | null> => {
+    const r = await rAsync;
+    if (r.isErr()) return r.error;
+    onOk(r.value);
+    return null;
+  };
 
   /* ① 互斥：同一字段的多个生产者，条件不能同时成立 */
   for (const [field, nodes] of compiled.producers) {
@@ -163,18 +213,22 @@ async function proveFlow(
     /* 缺 when 的情况 compileFlow 已报 */
     if (withWhen.length !== nodes.length) continue;
 
-    const mx = await proveMutualExclusion({
-      table,
-      producers: withWhen.map((n) => ({ id: n.id, when: n.when })),
-    } as never);
-
-    if (!mx.exclusive) {
-      failures.push(
-        `  字段 ${field} 的多个生产者条件可能同时成立：\n` +
-          `    ${mx.conflict?.a} 与 ${mx.conflict?.b} 在 ${mx.conflict?.witness} 下都会生效\n` +
-          `    → 引擎对字段是独占写入，这种情况运行期必然冲突。`,
-      );
-    }
+    const env = await step(
+      proveMutualExclusion({
+        table,
+        producers: withWhen.map((n) => ({ id: n.id, when: n.when })),
+      } as never),
+      (mx) => {
+        if (!mx.exclusive) {
+          failures.push(
+            `  字段 ${field} 的多个生产者条件可能同时成立：\n` +
+              `    ${mx.conflict?.a} 与 ${mx.conflict?.b} 在 ${mx.conflict?.witness} 下都会生效\n` +
+              `    → 引擎对字段是独占写入，这种情况运行期必然冲突。`,
+          );
+        }
+      },
+    );
+    if (env) return err(env);
   }
 
   /* ② 穷尽：必需字段必须至少有一个生产者生效 */
@@ -195,29 +249,35 @@ async function proveFlow(
     );
     if (withWhen.length !== nodes.length) continue;
 
-    const ex = await proveExhaustive({
-      table,
-      producers: withWhen.map((n) => ({ id: n.id, when: n.when })),
-    } as never);
-
-    if (!ex.exhaustive) {
-      failures.push(
-        `  必需字段 ${field} 的条件没有覆盖全部取值：\n` +
-          `    当 ${ex.uncovered} 时，没有任何生产者会生效\n` +
-          `    → 运行期会报缺失输入。补一个兜底分支（通常是 else）。`,
-      );
-    }
+    const env = await step(
+      proveExhaustive({
+        table,
+        producers: withWhen.map((n) => ({ id: n.id, when: n.when })),
+      } as never),
+      (ex) => {
+        if (!ex.exhaustive) {
+          failures.push(
+            `  必需字段 ${field} 的条件没有覆盖全部取值：\n` +
+              `    当 ${ex.uncovered} 时，没有任何生产者会生效\n` +
+              `    → 运行期会报缺失输入。补一个兜底分支（通常是 else）。`,
+          );
+        }
+      },
+    );
+    if (env) return err(env);
   }
 
   /* ③ 可达：每个响应字段都能被产出 */
   const queries = buildQueries(compiled as never, new Set(compiled.requiredOutputs) as never);
   for (const q of queries) {
-    const r = await verifyCoverage(q);
-    if (!r.proved) {
-      failures.push(`  响应字段 ${q.field} 无法保证产出：${r.counterexample ?? "（未给出反例）"}`);
-    }
+    const env = await step(verifyCoverage(q), (r) => {
+      if (!r.proved) {
+        failures.push(`  响应字段 ${q.field} 无法保证产出：${r.counterexample ?? "（未给出反例）"}`);
+      }
+    });
+    if (env) return err(env);
   }
 
-  return failures;
+  return ok(failures);
 }
 

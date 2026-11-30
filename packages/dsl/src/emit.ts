@@ -30,6 +30,7 @@
  * `StoredFlow` 与原 AST 一致 —— 这是 `emit.test.ts` 里钉住的核心不变量。
  */
 
+import { err, ok, type Result } from "neverthrow";
 import type { Cond, FieldType } from "@silvermelon233/cflows-schema";
 import type {
   AssignStmt,
@@ -73,9 +74,18 @@ function str(s: string): string {
   return JSON.stringify(s);
 }
 
-/** 数字（`-0`、`Infinity` 这类不该出现在 AST 里，兜底转成字面量）。 */
-function num(n: number): string {
-  if (!Number.isFinite(n)) throw new Error(`无法生成非有限数字：${n}`);
+/**
+ * 数字 → 源码。
+ *
+ * `Infinity` / `NaN` 写不进 `.flow`（语言没有这两个字面量）。正常流程下
+ * 不可能出现（`parseFlow` 造不出来），只有程序化构造 AST 才会 —— 但这里
+ * 仍然走错误收集，因为**运行期不允许 throw**。
+ */
+function num(n: number, ctx: EmitCtx): string {
+  if (!Number.isFinite(n)) {
+    ctx.errors.push(`无法生成非有限数字：${n} —— .flow 没有 Infinity / NaN 字面量`);
+    return "0";
+  }
   return String(n);
 }
 
@@ -129,17 +139,17 @@ function paren(s: string, childPrec: number, needPrec: number): string {
  *
  * 返回 `{ text, prec }` —— 调用方据此决定要不要加括号。
  */
-function expr(e: Expr | CondExpr, parentPrec = 0): string {
-  const { text, prec } = exprPrec(e);
+function expr(e: Expr | CondExpr, parentPrec = 0, ctx: EmitCtx): string {
+  const { text, prec } = exprPrec(e, ctx);
   return paren(text, prec, parentPrec);
 }
 
-function exprPrec(e: Expr | CondExpr): { text: string; prec: number } {
+function exprPrec(e: Expr | CondExpr, ctx: EmitCtx): { text: string; prec: number } {
   switch (e.kind) {
     case "string":
       return { text: str(e.value), prec: PREC.atom };
     case "number":
-      return { text: num(e.value), prec: PREC.atom };
+      return { text: num(e.value, ctx), prec: PREC.atom };
     case "bool":
       return { text: String(e.value), prec: PREC.atom };
     case "null":
@@ -147,7 +157,7 @@ function exprPrec(e: Expr | CondExpr): { text: string; prec: number } {
 
     case "array":
       return {
-        text: `[${e.items.map((x) => expr(x)).join(", ")}]`,
+        text: `[${e.items.map((x) => expr(x, 0, ctx)).join(", ")}]`,
         prec: PREC.atom,
       };
 
@@ -164,7 +174,7 @@ function exprPrec(e: Expr | CondExpr): { text: string; prec: number } {
       if (Array.isArray(e.fields)) {
         return {
           text: `{${(e.fields as readonly { key: string; value: Expr }[])
-            .map((f) => `${f.key}: ${expr(f.value)}`)
+            .map((f) => `${f.key}: ${expr(f.value, 0, ctx)}`)
             .join(", ")}}`,
           prec: PREC.atom,
         };
@@ -192,7 +202,7 @@ function exprPrec(e: Expr | CondExpr): { text: string; prec: number } {
       const args = e.args.map((a) => {
         /* `returns=` 的值是**类型语法**，不是值表达式 */
         if (a.name === "returns") return `returns=${typeExprSrc(a.value)}`;
-        return /^\d+$/.test(a.name) ? expr(a.value) : `${a.name}=${expr(a.value)}`;
+        return /^\d+$/.test(a.name) ? expr(a.value, 0, ctx) : `${a.name}=${expr(a.value, 0, ctx)}`;
       });
       const call = `${e.fn}(${args.join(", ")})`;
       const proj = e.project !== undefined ? `.${e.project}` : "";
@@ -208,9 +218,9 @@ function exprPrec(e: Expr | CondExpr): { text: string; prec: number } {
        */
       const fmt =
         e.format.length > 0
-          ? `.format(${e.format.map((f) => `${f.name} = ${expr(f.value)}`).join(", ")})`
+          ? `.format(${e.format.map((f) => `${f.name} = ${expr(f.value, 0, ctx)}`).join(", ")})`
           : "";
-      const body = templateBody(e.body);
+      const body = templateBody(e.body, ctx);
       return { text: `prompt ${body}${fmt}`, prec: PREC.atom };
     }
 
@@ -219,7 +229,7 @@ function exprPrec(e: Expr | CondExpr): { text: string; prec: number } {
       /* `**` 右结合：右侧同优先级不再加括号 */
       const rightPrec = e.op === "**" ? p : p + 1;
       return {
-        text: `${expr(e.left, p)} ${e.op} ${expr(e.right, rightPrec)}`,
+        text: `${expr(e.left, p, ctx)} ${e.op} ${expr(e.right, rightPrec, ctx)}`,
         prec: p,
       };
     }
@@ -227,35 +237,35 @@ function exprPrec(e: Expr | CondExpr): { text: string; prec: number } {
     case "concat": {
       const p = PREC.concat;
       return {
-        text: `${expr(e.left, p)} ${e.op} ${expr(e.right, p + 1)}`,
+        text: `${expr(e.left, p, ctx)} ${e.op} ${expr(e.right, p + 1, ctx)}`,
         prec: p,
       };
     }
 
     case "index":
       return {
-        text: `${expr(e.target, PREC.atom)}[${expr(e.index)}]`,
+        text: `${expr(e.target, PREC.atom, ctx)}[${expr(e.index, 0, ctx)}]`,
         prec: PREC.atom,
       };
 
     case "slice": {
-      const start = e.start ? expr(e.start) : "";
-      const end = e.end ? expr(e.end) : "";
+      const start = e.start ? expr(e.start, 0, ctx) : "";
+      const end = e.end ? expr(e.end, 0, ctx) : "";
       return {
-        text: `${expr(e.target, PREC.atom)}[${start}:${end}]`,
+        text: `${expr(e.target, PREC.atom, ctx)}[${start}:${end}]`,
         prec: PREC.atom,
       };
     }
 
     case "attr":
       return {
-        text: `${expr(e.target, PREC.atom)}.${e.field}`,
+        text: `${expr(e.target, PREC.atom, ctx)}.${e.field}`,
         prec: PREC.atom,
       };
 
     case "compare":
       return {
-        text: `${expr(e.left, PREC.cmp + 1)} ${cmpOp(e.op)} ${expr(e.right, PREC.cmp + 1)}`,
+        text: `${expr(e.left, PREC.cmp + 1, ctx)} ${cmpOp(e.op)} ${expr(e.right, PREC.cmp + 1, ctx)}`,
         prec: PREC.cmp,
       };
 
@@ -266,34 +276,34 @@ function exprPrec(e: Expr | CondExpr): { text: string; prec: number } {
        */
       const r = e.right as readonly Expr[] | { readonly kind?: string };
       const right = Array.isArray(r)
-        ? `(${(r as readonly Expr[]).map((x) => expr(x)).join(", ")})`
-        : expr(r as Expr, PREC.atom);
+        ? `(${(r as readonly Expr[]).map((x) => expr(x, 0, ctx)).join(", ")})`
+        : expr(r as Expr, PREC.atom, ctx);
       return {
-        text: `${expr(e.left, PREC.cmp + 1)} elementOf ${right}`,
+        text: `${expr(e.left, PREC.cmp + 1, ctx)} elementOf ${right}`,
         prec: PREC.cmp,
       };
     }
 
     case "isEmpty":
       return {
-        text: `${expr(e.left, PREC.atom)} isEmpty`,
+        text: `${expr(e.left, PREC.atom, ctx)} isEmpty`,
         prec: PREC.cmp,
       };
 
     case "and":
       return {
-        text: e.items.map((x) => expr(x, PREC.and + 1)).join(" && "),
+        text: e.items.map((x) => expr(x, PREC.and + 1, ctx)).join(" && "),
         prec: PREC.and,
       };
 
     case "or":
       return {
-        text: e.items.map((x) => expr(x, PREC.or + 1)).join(" || "),
+        text: e.items.map((x) => expr(x, PREC.or + 1, ctx)).join(" || "),
         prec: PREC.or,
       };
 
     case "not":
-      return { text: `!${expr(e.inner, PREC.atom)}`, prec: PREC.atom };
+      return { text: `!${expr(e.inner, PREC.atom, ctx)}`, prec: PREC.atom };
   }
 }
 
@@ -315,16 +325,17 @@ function cmpOp(op: "eq" | "ne" | "gt" | "gte" | "lt" | "lte"): string {
  * 优先反引号（单行、简洁）；正文含反引号时用三引号；含 `'''` 时再退回
  * 反引号 —— 两样都含就表达不了。
  */
-function templateBody(body: string): string {
+function templateBody(body: string, ctx: EmitCtx): string {
   const hasTick = body.includes("`");
   const hasTriple = body.includes("'''");
 
   if (!hasTick) return `\`${body}\``;
   if (!hasTriple) return `'''${body}'''`;
 
-  throw new Error(
+  ctx.errors.push(
     "模板正文同时包含反引号与 `'''`，无法用任何一种引号安全表达。请改写正文。",
   );
+  return `\`${body}\``;
 }
 
 /* ══════════════ 语句 → 源码 ══════════════ */
@@ -332,6 +343,14 @@ function templateBody(body: string): string {
 interface EmitCtx {
   readonly indent: string;
   readonly comments: boolean;
+  /**
+   * 生成过程中遇到的**不可表达**情况（递归收集，最后由 `emitFlow` 汇总）。
+   *
+   * 不用「逐层返回 Result」是因为生成器是深度递归的表达式树：
+   * 每一层都要 `if (r.isErr()) return r` 会把分支淹没在样板里。
+   * 与 `lower.ts` 的 `this.errors` 是同一个模式。
+   */
+  readonly errors: string[];
 }
 
 /** 一条语句 → 多行源码（不含末尾空行）。 */
@@ -345,7 +364,7 @@ function stmt(s: Stmt, depth: number, ctx: EmitCtx): string[] {
     case "assign": {
       const targets = s.targets.map((t) => t.path).join(", ");
       if (ctx.comments) out.push(`${pad}# ${targets} ← 表达式`);
-      out.push(`${pad}${targets} = ${expr(s.value)};`);
+      out.push(`${pad}${targets} = ${expr(s.value, 0, ctx)};`);
       return out;
     }
 
@@ -360,11 +379,6 @@ function stmt(s: Stmt, depth: number, ctx: EmitCtx): string[] {
   }
 }
 
-/** 宏体也是模板正文。 */
-function templateMacroBody(body: string): string {
-  return templateBody(body);
-}
-
 /**
  * `if cond: stmt` —— 单行输出。
  *
@@ -377,7 +391,7 @@ function ifStmt(s: IfStmt, depth: number, ctx: EmitCtx, pad: string): string[] {
   const inner = stmt(s.body, depth + 1, ctx);
 
   /* 语句为空（不该发生）时至少给出冒号 */
-  if (inner.length === 0) return [`${pad}if ${expr(s.cond)}: ;`];
+  if (inner.length === 0) return [`${pad}if ${expr(s.cond, 0, ctx)}: ;`];
 
   const [first, ...rest] = inner;
   /*
@@ -386,7 +400,7 @@ function ifStmt(s: IfStmt, depth: number, ctx: EmitCtx, pad: string): string[] {
    * 因为 indent 是可配置的。
    */
   const head = first!.trimStart();
-  return [`${pad}if ${expr(s.cond)}: ${head}`, ...rest];
+  return [`${pad}if ${expr(s.cond, 0, ctx)}: ${head}`, ...rest];
 }
 
 /* ══════════════ 入口 ══════════════ */
@@ -396,10 +410,14 @@ function ifStmt(s: IfStmt, depth: number, ctx: EmitCtx, pad: string): string[] {
  *
  * 输出可直接交给 `parseFlow`，并应再次通过 `checkFlow`。
  */
-export function emitFlow(file: FlowFile, options: EmitOptions = {}): string {
+export function emitFlow(
+  file: FlowFile,
+  options: EmitOptions = {},
+): Result<string, string> {
   const ctx: EmitCtx = {
     indent: options.indent ?? "  ",
     comments: options.comments ?? false,
+    errors: [],
   };
 
   const blocks: string[] = [];
@@ -407,7 +425,12 @@ export function emitFlow(file: FlowFile, options: EmitOptions = {}): string {
     blocks.push(stmt(s, 0, ctx).join("\n"));
   }
 
-  return blocks.join("\n\n") + "\n";
+  /*
+   * 有任何不可表达的片段就整体失败 —— 返回半份源码比报错更危险：
+   * 调用方会把它存进库，问题要等到运行期才暴露。
+   */
+  if (ctx.errors.length > 0) return err(ctx.errors.join("；"));
+  return ok(blocks.join("\n\n") + "\n");
 }
 
 /* ══════════════ pos 辅助（供编辑器用） ══════════════ */
@@ -423,10 +446,11 @@ export function emitFlow(file: FlowFile, options: EmitOptions = {}): string {
 export function stmtRanges(
   file: FlowFile,
   options: EmitOptions = {},
-): { index: number; start: number; end: number }[] {
+): Result<{ index: number; start: number; end: number }[], string> {
   const ctx: EmitCtx = {
     indent: options.indent ?? "  ",
     comments: options.comments ?? false,
+    errors: [],
   };
 
   const out: { index: number; start: number; end: number }[] = [];
@@ -438,7 +462,8 @@ export function stmtRanges(
     at += text.length + 2; /* `\n\n` 分隔 */
   });
 
-  return out;
+  if (ctx.errors.length > 0) return err(ctx.errors.join("；"));
+  return ok(out);
 }
 
 /** 语句的源码位置（报错/高亮用）。 */
@@ -454,8 +479,11 @@ export function stmtPos(s: Stmt): Pos {
  *
  * 这也覆盖 `CondExpr`（`if` 的条件）：`expr()` 本就接受两者。
  */
-export function exprToSource(e: Expr | CondExpr): string {
-  return expr(e);
+export function exprToSource(e: Expr | CondExpr): Result<string, string> {
+  const ctx: EmitCtx = { indent: "  ", comments: false, errors: [] };
+  const text = expr(e, 0, ctx);
+  if (ctx.errors.length > 0) return err(ctx.errors.join("；"));
+  return ok(text);
 }
 /* ══════════════ `Cond`（存储形态）→ 源码 ══════════════ */
 

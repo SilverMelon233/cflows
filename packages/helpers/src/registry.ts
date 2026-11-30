@@ -1,4 +1,5 @@
 import { claimOrThrow } from "@silvermelon233/cflows-schema";
+import { err, ok, type Result } from "neverthrow";
 
 
 export type HelperFn = (...args: unknown[]) => unknown;
@@ -101,9 +102,17 @@ export interface HelperTypes {
 
 const helperTypes = new Map<string, HelperTypes>();
 
-/** 查一个 helper 声明的类型（发布期校验用）。 */
-export function helperTypeOf(name: string): HelperTypes | undefined {
-  return helperTypes.get(name);
+/**
+ * 查一个 helper 声明的类型（编译期类型检查用）。
+ *
+ * 返回 `Result`：`Err` 表示这个名字没有注册 —— 调用方在编译期把它
+ * 转成「未知函数或 helper」这类**诊断**，不是静默跳过。
+ *
+ * 只想知道「有没有」时用 `hasHelper()`，别为了布尔判断解包。
+ */
+export function helperTypeOf(name: string): Result<HelperTypes, string> {
+  const t = helperTypes.get(name);
+  return t ? ok(t) : err(`helper 未注册：${name}`);
 }
 
 /** 全部 helper 的类型声明（编辑器 / 校验用）。 */
@@ -135,10 +144,11 @@ export function listHelpers(): RegisteredHelper[] {
 }
 
 /** 取一个 helper 的完整信息。 */
-export function getHelper(name: string): RegisteredHelper | undefined {
+export function getHelper(name: string): Result<RegisteredHelper, string> {
   const fn = helperRegistry.get(name);
   const types = helperTypes.get(name);
-  return fn && types ? { name, fn, types } : undefined;
+  if (!fn || !types) return err(`helper 未注册：${name}`);
+  return ok({ name, fn, types });
 }
 
 /**
@@ -148,12 +158,13 @@ export function getHelper(name: string): RegisteredHelper | undefined {
  *
  * 参数类型名由 zod schema 粗粒度推断（只区分大类），够用于提示。
  */
-export function helperSignature(name: string): string | null {
-  const h = getHelper(name);
-  if (!h) return null;
+export function helperSignature(name: string): Result<string, string> {
+  const r = getHelper(name);
+  if (r.isErr()) return err(r.error);
+  const h = r.value;
   const argNames = h.types.args.map((a, i) => `arg${i + 1}: ${zodKind(a)}`);
   if (h.types.rest) argNames.push(`...rest: ${zodKind(h.types.rest)}`);
-  return `${name}(${argNames.join(", ")}) -> ${zodKind(h.types.returns)}`;
+  return ok(`${name}(${argNames.join(", ")}) -> ${zodKind(h.types.returns)}`);
 }
 
 /** zod schema 的粗粒度类型名（只用于提示，不参与校验）。 */

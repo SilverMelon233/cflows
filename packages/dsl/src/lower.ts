@@ -379,7 +379,8 @@ class Lowerer {
      * text.splitMessages(...)` 的输出键是 `messages`，按左侧 `text`
      * 取会拼出 `r.value.text`（undefined），且 `messages` 无映射 → 报错。
      */
-    const spec = getFunction(v.fn);
+    /* 单输出函数按它**真实**的输出键绑定；查不到就没有（checker 已报错） */
+    const spec = getFunction(v.fn).unwrapOr(null);
     const outKeys = spec ? Object.keys(spec.outputs) : [];
     const singleKey = outKeys.length === 1 ? outKeys[0]! : null;
 

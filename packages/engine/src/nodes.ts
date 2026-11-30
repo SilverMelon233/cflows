@@ -298,12 +298,13 @@ async function runFunction<Ctx>(
     return err(fatalFailure(`function 节点 ${node.id} 既没有 impl 也没有 fn`));
   }
 
-  const spec = getFunction(node.fn);
-  if (!spec) {
+  const specR = getFunction(node.fn);
+  if (specR.isErr()) {
     return err(
       fatalFailure(`function 节点 ${node.id} 引用的函数 ${node.fn} 未注册`),
     );
   }
+  const spec = specR.value;
 
   const args: Record<string, unknown> = {};
   for (const [param, field] of Object.entries(node.from ?? {})) {

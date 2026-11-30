@@ -8,6 +8,20 @@ import { emitFlow } from "../src/emit.ts";
 import type { FlowContract } from "../../schema/src/field-types.ts";
 
 /**
+ * `emitFlow` 现在返回 `Result` —— 测试里绝大多数用例期望成功，
+ * 失败时直接让断言失败（比每处 `if (r.isErr())` 干净）。
+ */
+function mustEmit(
+  file: Parameters<typeof emitFlow>[0],
+  options?: Parameters<typeof emitFlow>[1],
+): string {
+  const r = emitFlow(file, options);
+  assert.ok(r.isOk(), r.isErr() ? r.error : "");
+  return r.value;
+}
+
+
+/**
  * 真实 flow 里用到的语法 —— 每一条都踩过一次坑。
  *
  *   `enum("a","b")`   不是 `"a" | "b"`，生成错了就解析失败
@@ -29,7 +43,7 @@ function roundtrip(src: string): string {
   const l1 = lowerFlow(p1.file!, { name: "t", checked: c1 });
   assert.deepEqual(l1.errors.map((e) => e.message), [], "原源码应当能 lower");
 
-  const emitted = emitFlow(p1.file!);
+  const emitted = mustEmit(p1.file!);
 
   const p2 = parseFlow(emitted);
   assert.deepEqual(

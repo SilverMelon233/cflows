@@ -198,8 +198,9 @@ export function checkFnMapping(
   node: { id: string; fn?: string; from?: Record<string, string>; to?: Record<string, string> },
 ): string[] {
   if (!node.fn) return [];
-  const spec = getFunction(node.fn);
-  if (!spec) return [`节点 ${node.id} 引用的函数 ${node.fn} 未注册`];
+  const specR = getFunction(node.fn);
+  if (specR.isErr()) return [`节点 ${node.id} 引用的函数 ${node.fn} 未注册`];
+  const spec = specR.value;
 
   const problems: string[] = [];
   const needIn = Object.keys(spec.inputs);

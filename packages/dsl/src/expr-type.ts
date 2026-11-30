@@ -341,7 +341,7 @@ export function typeOfAst(
       }
       const helper = helperRet(e.fn);
       if (helper) return helper;
-      const spec = getFunction(e.fn);
+      const spec = getFunction(e.fn).unwrapOr(null);
       if (!spec) return null;
       const keys = Object.keys(spec.outputs);
       if (keys.length !== 1) return null;

@@ -21,6 +21,8 @@
 export * from "./ast.js";
 export { tokenize, isKw, isPunct, isName, type FlowToken } from "./lexer.js";
 export { parseFlow, parseExprCode, type ParseError } from "./parser.js";
+export { astToGraph, type AstNode, type AstGraph } from "./ast-graph.js";
+export { stmtIO, producerOf, type StmtIO } from "./stmt-io.js";
 export {
   assemblePackage,
   MACROS_EXT,

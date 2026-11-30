@@ -29,7 +29,7 @@ test("defineHelper：注册后能查到完整信息（name + fn + types）", () 
 
   assert.equal(hasHelper("t_len"), true);
 
-  const h = getHelper("t_len");
+  const h = getHelper("t_len").unwrapOr(null as never);
   assert.ok(h);
   assert.equal(h!.name, "t_len");
   assert.equal(typeof h!.fn, "function");
@@ -58,10 +58,10 @@ test("helperSignature：生成可读签名（文档/提示用）", () => {
     args: [z.array(z.string()), z.string()],
     returns: z.string(),
   });
-  const sig = helperSignature("t_join");
+  const sig = helperSignature("t_join").unwrapOr("");
   assert.ok(sig);
   assert.match(sig!, /^t_join\(arg1: .*, arg2: .*\) -> /);
-  assert.equal(helperSignature("不存在"), null);
+  assert.ok(helperSignature("不存在").isErr(), "未注册的 helper 应当返回 Err");
 });
 
 test("helperSignature：变长参数显示为 ...rest", () => {
@@ -70,7 +70,7 @@ test("helperSignature：变长参数显示为 ...rest", () => {
     rest: z.boolean(),
     returns: z.boolean(),
   });
-  assert.match(helperSignature("t_rest")!, /\.\.\.rest/);
+  assert.match(helperSignature("t_rest").unwrapOr(""), /\.\.\.rest/);
 });
 
 test("defineHelper：返回类型不能是 any / unknown（否则类型推导失效）", () => {
@@ -94,5 +94,5 @@ test("helperNames / helperTypesAll / helperMap / helperTypeOf 一致", () => {
   assert.ok(helperNames().includes("t_x"));
   assert.ok(helperTypesAll().has("t_x"));
   assert.equal(typeof helperMap()["t_x"], "function");
-  assert.equal(helperTypeOf("t_x")!.args.length, 0);
+  assert.equal(helperTypeOf("t_x").unwrapOr(null as never).args.length, 0);
 });

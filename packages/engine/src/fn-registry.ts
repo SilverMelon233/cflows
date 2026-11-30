@@ -26,7 +26,7 @@
  */
 
 import type { z } from "zod";
-import type { Result } from "neverthrow";
+import { err, ok, type Result } from "neverthrow";
 
 import type { NodeFailure } from "./compile.js";
 import { claimOrThrow } from "@silvermelon233/cflows-schema";
@@ -98,9 +98,17 @@ export function hasFunction(name: string): boolean {
   return registry.has(name);
 }
 
-/** 查一个函数的声明（编译期推导输出类型时用）。 */
-export function getFunction(name: string): FunctionSpec | undefined {
-  return registry.get(name);
+/**
+ * 查一个函数的声明（编译期推导输出类型时用）。
+ *
+ * 返回 `Result`：`Err` 表示这个名字没有注册。调用方在编译期把它转成
+ * 「未注册的函数：xxx」这类诊断 —— 是**编译错误**，不是普通的「查不到」。
+ *
+ * 只想知道「有没有」时用 `hasFunction()`，别为了布尔判断解包 Result。
+ */
+export function getFunction(name: string): Result<FunctionSpec, string> {
+  const spec = registry.get(name);
+  return spec ? ok(spec) : err(`函数未注册：${name}`);
 }
 
 /** 全部函数（含名字）—— 编辑器清单、文档生成、调试用。 */
