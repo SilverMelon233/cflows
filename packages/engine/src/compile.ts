@@ -304,6 +304,14 @@ export type CompileIssue =
       readonly gap?: string;
     }
   | { readonly kind: "cycle"; readonly path: readonly string[] }
+  /**
+   * **自环**：节点读的字段正是它自己写的。
+   *
+   * 与 `cycle` 分开是因为报错完全不同：自环不是「A 等 B」，而是
+   * 「这一条语句等它自己」—— 用户看到 `node: llmX / missing: x`
+   * 根本想不到是自己引用了自己。
+   */
+  | { readonly kind: "self-cycle"; readonly node: string; readonly field: string }
   | { readonly kind: "unknown-expose"; readonly field: string };
 
 export function describeCompileError(e: CompileError): string {
@@ -406,6 +414,13 @@ export function describeCompileError(e: CompileError): string {
         return [
           `依赖成环：${i.path.join(" → ")}`,
           `    → 这些节点互相等对方产出，永远启动不了。`,
+        ].join("\n");
+
+      case "self-cycle":
+        return [
+          `节点 ${i.node} 引用了它自己产出的字段：${i.field}`,
+          `    → 这等于「等自己先算完再算自己」，永远启动不了。`,
+          `      把右侧的 ${i.field} 换成别的字段，或先赋值到一个新字段再用。`,
         ].join("\n");
 
       case "unknown-expose":
@@ -665,7 +680,10 @@ export function compileFlow<Ctx = unknown>(
     }
   }
 
-  const cycle = findCycle(flow.nodes, producers);
+  const { cycle, selfCycles } = findCycle(flow.nodes, producers);
+  for (const sc of selfCycles) {
+    issues.push({ kind: "self-cycle", node: sc.node, field: sc.field });
+  }
   if (cycle) issues.push({ kind: "cycle", path: cycle });
 
   for (const field of flow.exposes) {
@@ -682,7 +700,8 @@ export function compileFlow<Ctx = unknown>(
     nodes: flow.nodes,
     exposes: flow.exposes,
     requiredOutputs: flow.requiredOutputs ?? [],
-    deps: buildDeps(flow.nodes, producers),
+    /* 自环已在上面报错，能走到这里的都是无自环的图 */
+    deps: buildDeps(flow.nodes, producers).deps,
   });
 }
 
@@ -854,28 +873,58 @@ function literalFits(t: FieldType, lit: Literal): boolean {
   }
 }
 
+/**
+ * 节点依赖 + 自环。
+ *
+ * ## 为什么自环要单独报
+ *
+ * 早先这里写的是 `if (p.id !== node.id) set.add(p.id)` —— **主动排除自己**。
+ * 于是 `x = f(x)` 这种「等自己先算完再算自己」的写法：
+ *
+ *   · 不进依赖图 → `findCycle` 看不到
+ *   · 保存/发布全部通过
+ *   · 运行期才炸，而且报的是「节点 llmX 缺字段 x」
+ *
+ * 最后那条错误信息是致命的误导 —— 用户看到「缺字段 x」会去检查字段
+ * 有没有传进来，根本想不到是自己引用了自己。
+ *
+ * 现在自环被记录并在 `findCycle` 之前报出来，带明确的修复建议。
+ */
 function buildDeps<Ctx>(
   nodes: readonly NodeDef<Ctx>[],
   producers: ReadonlyMap<string, readonly NodeDef<Ctx>[]>,
-): ReadonlyMap<string, ReadonlySet<string>> {
+): {
+  readonly deps: ReadonlyMap<string, ReadonlySet<string>>;
+  /** `[节点 id, 字段]` —— 节点读了自己写的字段。 */
+  readonly selfCycles: readonly { readonly node: string; readonly field: string }[];
+} {
   const deps = new Map<string, Set<string>>();
+  const selfCycles: { node: string; field: string }[] = [];
+
   for (const node of nodes) {
     const set = new Set<string>();
     for (const field of Object.keys(node.inputs)) {
       for (const p of producers.get(field) ?? []) {
-        if (p.id !== node.id) set.add(p.id);
+        if (p.id === node.id) {
+          selfCycles.push({ node: node.id, field });
+        } else {
+          set.add(p.id);
+        }
       }
     }
     deps.set(node.id, set);
   }
-  return deps;
+  return { deps, selfCycles };
 }
 
 function findCycle<Ctx>(
   nodes: readonly NodeDef<Ctx>[],
   producers: ReadonlyMap<string, readonly NodeDef<Ctx>[]>,
-): string[] | undefined {
-  const deps = buildDeps(nodes, producers);
+): {
+  readonly cycle: string[] | undefined;
+  readonly selfCycles: readonly { readonly node: string; readonly field: string }[];
+} {
+  const { deps, selfCycles } = buildDeps(nodes, producers);
   const state = new Map<string, 0 | 1 | 2>();
 
   const visit = (id: string, stack: string[]): string[] | undefined => {
@@ -894,9 +943,9 @@ function findCycle<Ctx>(
 
   for (const n of nodes) {
     const found = visit(n.id, []);
-    if (found) return found;
+    if (found) return { cycle: found, selfCycles };
   }
-  return undefined;
+  return { cycle: undefined, selfCycles };
 }
 
 /**
