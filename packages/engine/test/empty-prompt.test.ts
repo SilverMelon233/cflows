@@ -42,9 +42,9 @@ const CONTRACT: FlowContract = {
  * `用户输入: `，trim 后非空，就不该被拦 —— 那种情况模型仍能工作。
  */
 const SRC = `
-prompt.sys = prompt \`系统提示\`;
-prompt.usr = prompt \`\${input.q}\`;
-output.text = llm.text(profile="main", system=prompt.sys, user=prompt.usr);
+p.sys = prompt \`系统提示\`;
+p.usr = prompt \`\${input.q}\`;
+output.text = llm.text(profile="main", system=p.sys, user=p.usr);
 `;
 
 /** 编译到 StoredFlow（不物化）。 */

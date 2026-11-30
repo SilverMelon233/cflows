@@ -71,7 +71,7 @@ const TEMPLATE_CONDS = [
 
 for (const cond of TEMPLATE_CONDS) {
   test(`模板条件（通用表达式）：${cond}`, () => {
-    const src = "prompt.p = prompt `a${if " + cond + "}b${endif}`;";
+    const src = "p.p = prompt `a${if " + cond + "}b${endif}`;";
     assert.deepEqual(parseErr(src), [], "应当能解析");
     assert.deepEqual(checkErr(src), [], "应当通过检查");
   });
@@ -88,14 +88,14 @@ for (const cond of TEMPLATE_CONDS) {
  */
 test("模板条件：算术与 isEmpty 不再受 Cond 语法限制", () => {
   for (const cond of ["input.n + input.m > 5", "input.tags isEmpty"]) {
-    const src = "prompt.p = prompt `${if " + cond + "}x${endif}`;";
+    const src = "p.p = prompt `${if " + cond + "}x${endif}`;";
     assert.deepEqual(parseErr(src), [], `${cond} 应当能解析`);
   }
 });
 
 /** 模板条件仍然要**整体是 bool** —— 这条约束没放松。 */
 test("模板条件：非 bool 表达式被拒", () => {
-  const errs = checkErr("prompt.p = prompt `${if input.n}x${endif}`;");
+  const errs = checkErr("p.p = prompt `${if input.n}x${endif}`;");
   assert.ok(errs.length > 0, "int 当条件应当报错");
   assert.match(errs.join("\n"), /bool|条件/);
 });

@@ -103,7 +103,7 @@ test("行号映射：内容行归到被引用的文件", () => {
   });
 
   /*
-   * 第 1 行是 `prompt.s = prompt '''第一行`（内容首行拼在引号后）
+   * 第 1 行是 `p.s = prompt '''第一行`（内容首行拼在引号后）
    * 第 2 行是 `第二行''';`
    */
   assert.deepEqual(originOf(r.origins, 1), { file: null, line: 1 });
@@ -120,8 +120,8 @@ test("展开后可直接编译；StoredFlow 仍是自包含的", () => {
   const r = expandUse(
     /* `use ... as sys` 生成 `prompt.sys`，所以调用方写 `prompt.sys` */
     `use "sys.md" as sys
-prompt.usr = prompt \`\${input.q}\`;
-output.text = llm.text(profile="main", system=prompt.sys, user=prompt.usr);`,
+p.usr = prompt \`\${input.q}\`;
+output.text = llm.text(profile="main", system=prompt.sys, user=p.usr);`,
     { reader: memReader({ "sys.md": "你是规划员。" }) },
   );
   assert.deepEqual(r.errors, []);

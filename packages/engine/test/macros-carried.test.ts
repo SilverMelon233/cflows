@@ -73,10 +73,10 @@ const MACRO_BODY =
 const MACROS = [{ name: "factLines", params: ["facts"], body: MACRO_BODY }];
 
 const SRC = `
-prompt.usr = prompt '''# 学情字段
+p.usr = prompt '''# 学情字段
 \${factLines(input.facts)}''';
 
-output.text = llm.text(profile="main", user=prompt.usr);
+output.text = llm.text(profile="main", user=p.usr);
 `;
 
 function lowered() {
@@ -128,7 +128,7 @@ test("端到端：用搬过来的宏渲染，事实必须出现在输出里", ()
   const macros = new Map(
     Object.entries(d.value.macros ?? {}).map(([k, v]) => [k, v]),
   );
-  const tpl = flow.nodes.find((n) => n.id === "promptPromptUsr")!.template;
+  const tpl = flow.nodes.find((n) => n.id === "promptPUsr")!.template;
 
   const facts = [
     { id: "601309", title: "课堂巩固状态", description: "未提交、已提交、已批改等。", value: "未提交" },

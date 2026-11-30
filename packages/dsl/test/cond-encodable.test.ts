@@ -153,7 +153,7 @@ if !(input.s elementOf input.tags): output.ok = false;
  * 顺手套到模板上」这个边界。
  */
 test("cond：模板里的 ${if len(...) > 0} 仍然合法", () => {
-  const parsed = parseFlow('prompt.x = prompt `a${if len(input.tags) > 0}b${endif}`;');
+  const parsed = parseFlow('p.x = prompt `a${if len(input.tags) > 0}b${endif}`;');
   assert.deepEqual(parsed.errors, []);
   const checked = checkFlow(parsed.file!, CONTRACT, "input");
   assert.deepEqual(

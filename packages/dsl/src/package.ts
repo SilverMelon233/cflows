@@ -180,6 +180,31 @@ export function assemblePackage(pkg: FlowPackage): AssembleResult {
   }
 
   /*
+   * **禁止主文件里内联 prompt 语句。**
+   *
+   * 新格式规定：所有 prompt 必须是 `prompts/*.prompt` 文件。主文件里写
+   * `prompt.x = prompt '''...'''` 会把「一段可独立编辑的提示词」埋在
+   * flow 源码里 —— 编辑器看不到、没法单文件版本化。
+   *
+   * ## 为什么检查放在这里而不是 checker
+   *
+   * `use "x.prompt" as x` 展开后**也是** `prompt.x = prompt '''...'''`
+   * 的形态，checker 在 AST 层看不出「这行是手写的还是 use 生成的」。
+   * 这里能——只扫**主文件原文**，`use` 的产物在它之后才拼进来。
+   */
+  for (const [i, line] of main.split("\n").entries()) {
+    if (/^[ \t]*prompt\.[A-Za-z_]\w*\s*=\s*prompt\b/.test(line)) {
+      errors.push({
+        file: mainPath,
+        line: i + 1,
+        message:
+          "内联 prompt 已禁止：把正文移到 prompts/<名字>.prompt 文件，" +
+          "然后直接引用 prompt.<名字>（文件里的 ${...} 插值照常工作）",
+      });
+    }
+  }
+
+  /*
    * 自动挂载的 `use` 拼在主文件**前面**。
    *
    * 它们走的是同一条 `expandUse` 通道 —— 与用户手写的 `use` 完全等价，
