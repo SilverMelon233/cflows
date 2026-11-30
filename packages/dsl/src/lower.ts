@@ -58,7 +58,7 @@ export interface LowerOptions {
   /** 检查器的产出（类型表 + 各字段的产出位置）。 */
   readonly checked: CheckResult;
   /**
-   * 模板宏表 —— 来自同名的 `.macros` 文件（**不在 `.flow` 里定义**）。
+   * 模板宏表 —— 来自同名的 `.prompt-macros` 文件（**不在 `.flow` 里定义**）。
    *
    * 宏是纯文本替换：不产生节点，只随 StoredFlow 一起存下来供渲染期查表。
    * 见 `macros.ts` 与 `parseMacros()`。
@@ -137,7 +137,7 @@ function camelOf(field: string): string {
 
 class Lowerer {
   /** 宏表：`helper name(params) ...` 定义，交给运行期查表。 */
-  /** 宏表（由 `.macros` 文件注入，不是从 `.flow` 语句收集的）。 */
+  /** 宏表（由 `.prompt-macros` 文件注入，不是从 `.flow` 语句收集的）。 */
   private readonly macros: Map<string, { name: string; params: readonly string[]; body: string }>;
   /**
    * 响应字段：`output.x` → 真实产出它的内部字段。
@@ -160,7 +160,7 @@ class Lowerer {
     private readonly opts: LowerOptions,
     private readonly types: ReadonlyMap<string, FieldType>,
   ) {
-    /* 宏由 `<flow名>.macros` 注入 —— `.flow` 里不再有宏定义语句 */
+    /* 宏由 `<flow名>.prompt-macros` 注入 —— `.flow` 里不再有宏定义语句 */
     this.macros = new Map(
       (opts.macros ?? []).map((m) => [m.name, { name: m.name, params: [...m.params], body: m.body }]),
     );

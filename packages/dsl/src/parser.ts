@@ -160,7 +160,7 @@ class FlowParser extends EmbeddedActionsParser {
     /*
      * `prompt_macro` **不是 `.flow` 语法**。
      *
-     * 宏有独立的文件格式 `.macros`（见 `macros.ts`）。这里不解析它，
+     * 宏有独立的文件格式 `.prompt-macros`（见 `macros.ts`）。这里不解析它，
      * 而是走到 `assignStmt` → 报语法错误；`parseFlow` 之后会把
      * 「以 prompt_macro 开头」的行识别出来，换成**可操作的迁移提示**。
      */
@@ -1179,7 +1179,7 @@ export function parseFlow(source: string): {
    * **`prompt_macro` 的迁移提示。**
    *
    * 宏曾经是 `.flow` 的顶层语句（0.0.30）。现在它有自己的文件格式
-   * `.macros`，`.flow` 里不再认识这个关键字 —— 语法层只会报一句
+   * `.prompt-macros`，`.flow` 里不再认识这个关键字 —— 语法层只会报一句
    * 「Expecting Assign but found 'prompt_macro'」，用户不知道该怎么办。
    *
    * 所以这里扫一遍源码：以 `prompt_macro` 开头的行，换成一条明确指路
@@ -1195,7 +1195,7 @@ export function parseFlow(source: string): {
           ...e,
           message:
             `prompt_macro 不能写在 .flow 里 —— 宏有独立的文件格式。\n` +
-            `  把宏定义移到 <flow名>.macros 文件（语法不变，去掉 prompt_macro 关键字）：\n` +
+            `  把宏定义移到 <flow名>.prompt-macros 文件（语法不变，去掉 prompt_macro 关键字）：\n` +
             `    factLines(facts) '''...'''`,
         };
       }
@@ -1208,7 +1208,7 @@ export function parseFlow(source: string): {
           line: ln,
           column: 1,
           message:
-            `prompt_macro 不能写在 .flow 里 —— 把宏定义移到 <flow名>.macros 文件。`,
+            `prompt_macro 不能写在 .flow 里 —— 把宏定义移到 <flow名>.prompt-macros 文件。`,
         });
       }
     }

@@ -50,11 +50,11 @@ test("包：包根目录下的 .prompt 也自动挂载", () => {
   assert.match(r.source, /prompt\.sys = prompt '''根目录模板''';/);
 });
 
-test("包：同名 .macros 被解析成宏表", () => {
+test("包：同名 .prompt-macros 被解析成宏表", () => {
   const r = assemblePackage(
     pkg({
       "demo.flow": MAIN,
-      "demo.macros": `factLines(fs) '''- \${fs}'''`,
+      "demo.prompt-macros": `factLines(fs) '''- \${fs}'''`,
     }),
   );
   assert.deepEqual(r.errors, []);
@@ -67,7 +67,7 @@ test("包：宏体里的 ${...} 原样保留（宏不是 flow 语法的一部分
   const r = assemblePackage(
     pkg({
       "demo.flow": MAIN,
-      "demo.macros": `factLines(f) '''${body}'''`,
+      "demo.prompt-macros": `factLines(f) '''${body}'''`,
     }),
   );
   assert.deepEqual(r.errors, []);
@@ -98,11 +98,11 @@ test("包：宏文件语法错 → 带文件名报错", () => {
   const r = assemblePackage(
     pkg({
       "demo.flow": MAIN,
-      "demo.macros": "这段不是宏定义",
+      "demo.prompt-macros": "这段不是宏定义",
     }),
   );
   assert.ok(r.errors.length > 0);
-  assert.equal(r.errors[0]!.file, "demo.macros");
+  assert.equal(r.errors[0]!.file, "demo.prompt-macros");
 });
 
 /* ══════════════ ③ 与显式 use 共存 ══════════════ */

@@ -8,7 +8,7 @@
  *   ```
  *   scene_message_gen/
  *     ├── scene_message_gen.flow     ← 主文件（唯一入口，flow 语法）
- *     ├── scene_message_gen.macros   ← 宏（纯文本替换）
+ *     ├── scene_message_gen.prompt-macros  ← 宏（纯文本替换，只在 prompt 里生效）
  *     └── prompts/*.md               ← 提示词正文
  *   ```
  *
@@ -20,7 +20,7 @@
  *
  * 给定一个包目录，按**约定**挂载（无需任何 `use`）：
  *
- *   ① 同名 `.macros`      `<flow名>.macros`      → 宏表
+ *   ① 同名 `.prompt-macros`  `<flow名>.prompt-macros`  → 宏表
  *   ② 同名 `.flow`        `<flow名>.flow`        → 主文件（入口）
  *   ③ `prompts/*.prompt`  每个文件名 = 变量名     → `prompt.<stem>`
  *   ④ 其它 `*.prompt`     同上（包根目录下）      → `prompt.<stem>`
@@ -67,7 +67,7 @@ export interface AssembleResult {
   readonly source: string;
   /** 行号 → 来源文件的映射（报错定位用）。 */
   readonly origins: ExpandResult["origins"];
-  /** 从 `<name>.macros` 解析出的宏表。 */
+  /** 从 `<name>.prompt-macros` 解析出的宏表。 */
   readonly macros: readonly MacroDef[];
   readonly errors: readonly AssembleError[];
 }
@@ -85,8 +85,18 @@ function stemOf(path: string): string {
   return i < 0 ? base : base.slice(0, i);
 }
 
-/** `.macros` 的固定扩展名。 */
-export const MACROS_EXT = "macros";
+/**
+ * 宏文件的扩展名：`.prompt-macros`。
+ *
+ * ## 为什么带 `prompt-` 前缀
+ *
+ * 宏**只在 prompt 模板里生效**（`${name(...)}`），不进 flow 语句、
+ * 不产生节点。叫 `xxx.macros` 会让人以为它是 flow 层的通用宏 ——
+ * 但它连 `.flow` 里的 `${}` 都用不了（那是模板语法）。
+ *
+ * 前缀把作用域写进名字：**prompt 的宏**。
+ */
+export const MACROS_EXT = "prompt-macros";
 
 /**
  * 把一个包装配成「展开后的单文件源码 + 宏表」。
@@ -94,7 +104,7 @@ export const MACROS_EXT = "macros";
  * ## 步骤
  *
  *   ① 找主文件 `<name>.flow` —— 没有就报错（包必须有一个入口）
- *   ② 找 `<name>.macros` —— 有就解析成宏表
+ *   ② 找 `<name>.prompt-macros` —— 有就解析成宏表
  *   ③ 把 `prompts/*.prompt` 等自动挂成 `prompt.<stem>`，插在主文件**开头**
  *   ④ 在主文件里执行显式 `use` 展开
  *

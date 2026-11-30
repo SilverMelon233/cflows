@@ -1,5 +1,5 @@
 /**
- * **`.macros` 文件** —— 模板宏的唯一定义处。
+ * **`.prompt-macros` 文件** —— 模板宏的唯一定义处。
  *
  * ## 为什么宏不是 `.flow` 语法的一部分
  *
@@ -11,7 +11,7 @@
  *   ② 复用不了 —— `.flow` 是「一个场景的一份策略」，宏却经常被多个
  *      场景共用（比如渲染 facts）。塞进 `.flow` 就只能在文件内 `use`
  *
- * 所以宏有**自己的文件格式和扩展名**：`.macros`。
+ * 所以宏有**自己的文件格式和扩展名**：`.prompt-macros`。
  *
  * ## 语法
  *
@@ -30,12 +30,12 @@
  *
  * ## 为什么不用 `.flow` 的 parser
  *
- * `.macros` 只有一种语句（宏定义），交给通用 parser 反而要处理
+ * `.prompt-macros` 只有一种语句（宏定义），交给通用 parser 反而要处理
  * `assign` / `if` / `fail` 等用不上的规则，还得在 parser 里特判
  * 「这个文件不允许出现 xxx」。独立实现 40 行，边界清楚。
  *
  * 反过来，`.flow` 里**不再认识** `prompt_macro` —— 写了就是语法错误，
- * 错误信息直接告诉你去建 `.macros` 文件。
+ * 错误信息直接告诉你去建 `.prompt-macros` 文件。
  */
 
 /** 一个宏定义。 */
@@ -62,7 +62,7 @@ export interface MacrosParseResult {
 const HEAD_RE = /^[ \t]*([A-Za-z_]\w*)[ \t]*\(([^)]*)\)[ \t]*'''/;
 
 /**
- * 解析 `.macros` 源码。
+ * 解析 `.prompt-macros` 源码。
  *
  * ## 为什么自己扫行，不用 chevrotain
  *
@@ -102,7 +102,7 @@ export function parseMacros(source: string): MacrosParseResult {
         column: 1,
         message:
           `这里应当是宏定义（形如 \`name(args) '''...'''\`）。` +
-          `.macros 文件里只有宏定义，不能写 flow 语句。`,
+          `.prompt-macros 文件里只有宏定义，不能写 flow 语句。`,
       });
       i++;
       continue;
@@ -185,7 +185,7 @@ export function parseMacros(source: string): MacrosParseResult {
 }
 
 /**
- * 把一组宏序列化回 `.macros` 源码。
+ * 把一组宏序列化回 `.prompt-macros` 源码。
  *
  * 编辑器保存、以及「宏包导出」用。格式与 `parseMacros` 互为逆运算。
  */

@@ -118,7 +118,7 @@ class Checker {
     return this.env.all();
   }
   /**
-   * 宏表：来自同名 `.macros` 文件（**不在 `.flow` 里定义**）。
+   * 宏表：来自同名 `.prompt-macros` 文件（**不在 `.flow` 里定义**）。
    *
    * 纯文本替换，不产生类型 —— 但模板检查要认识这些名字，
    * 否则调用宏会被报成「未知函数或 helper」。
@@ -1285,7 +1285,7 @@ export function checkFlow(
   file: FlowFile,
   contract?: FlowContract,
   inputKey?: string,
-  /** 宏表（来自 `.macros` 文件）。模板检查靠它认识宏名。 */
+  /** 宏表（来自 `.prompt-macros` 文件）。模板检查靠它认识宏名。 */
   macros?: readonly { readonly name: string; readonly params: readonly string[]; readonly body: string }[],
 ): CheckResult {
   return new Checker(contract, inputKey, macros).check(file);

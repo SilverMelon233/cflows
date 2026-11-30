@@ -90,14 +90,14 @@ test("macros：参数不是标识符", () => {
 
 /* ══════════════ ③ 与 .flow 的边界 ══════════════ */
 
-test(".flow 里写 prompt_macro → 报错并指路到 .macros", () => {
+test(".flow 里写 prompt_macro → 报错并指路到 .prompt-macros", () => {
   const r = parseFlow(`prompt_macro fmt(x) '''A''';
 output.text = "x";
 `);
   assert.equal(r.file, null);
   assert.ok(r.errors.length > 0);
   const msg = r.errors.map((e) => e.message).join("\n");
-  assert.match(msg, /\.macros/, "应当告诉用户去建 .macros 文件");
+  assert.match(msg, /\.prompt-macros/, "应当告诉用户去建 .macros 文件");
 });
 
 test(".flow 不再认识 prompt_macro（去掉它就能编译）", () => {
