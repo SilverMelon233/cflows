@@ -89,6 +89,13 @@ export function toDeclared(
      * 那是第二套判定，与 TypeEnv 各自演进（这正是之前修过的缺陷）。
      */
     fieldTypes: built.value.fieldTypes,
+    /*
+     * **模板宏必须跟着搬。**
+     *
+     * 漏了它，运行期 `makeDepsForFlow` 读到 undefined → 宏调用渲染成空串。
+     * 与当年漏传 `fieldTypes` 是同一类缺陷（结构体字段搬家时漏一个）。
+     */
+    ...(flow.macros ? { macros: flow.macros } : {}),
   });
 }
 

@@ -20,6 +20,28 @@ export interface DeclaredFlow<Ctx = unknown> {
    * 保证「字段是什么类型」全链路只有一份答案。
    */
   readonly fieldTypes?: ReadonlyMap<string, import("@silvermelon233/cflows-schema").FieldType>;
+  /**
+   * 模板宏（`prompt_macro name(params) ...`）。
+   *
+   * **纯文本替换**，不产生节点 —— 渲染 prompt 时把这张表交给渲染器，
+   * `${name(...)}` 才会展开。
+   *
+   * 早先 `toDeclared()` 只搬了 `nodes` / `fieldTypes`，把这张表漏掉了：
+   * 宏定义存在于 StoredFlow 里，但运行期拿到的是 undefined ——
+   * 于是 `${factLines(...)}` 渲染成**空串**，整个「学情字段」段落消失。
+   * 症状极具迷惑性：模型看不到事实，就开始编（同一份输入两次生成出
+   * 互相矛盾的结论）。
+   */
+  readonly macros?: Readonly<
+    Record<
+      string,
+      {
+        readonly name: string;
+        readonly params: readonly string[];
+        readonly body: string;
+      }
+    >
+  >;
 }
 
 export function defineFlow<Ctx>(flow: DeclaredFlow<Ctx>): DeclaredFlow<Ctx> {
