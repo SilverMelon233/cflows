@@ -27,11 +27,11 @@ function pkg(files: Record<string, string>, name = "demo"): FlowPackage {
 
 /* ══════════════ ① 自动挂载 ══════════════ */
 
-test("包：prompts/*.md 自动挂成 prompt.<文件名>，无需 use", () => {
+test("包：prompts/*.prompt 自动挂成 prompt.<文件名>，无需 use", () => {
   const r = assemblePackage(
     pkg({
       "demo.flow": MAIN,
-      "prompts/sys.md": "你是助手。",
+      "prompts/sys.prompt": "你是助手。",
     }),
   );
   assert.deepEqual(r.errors, [], r.errors.map((e) => e.message).join("\n"));
@@ -39,11 +39,11 @@ test("包：prompts/*.md 自动挂成 prompt.<文件名>，无需 use", () => {
   assert.match(r.source, /prompt\.sys = prompt '''你是助手。''';/);
 });
 
-test("包：包根目录下的 .md 也自动挂载", () => {
+test("包：包根目录下的 .prompt 也自动挂载", () => {
   const r = assemblePackage(
     pkg({
       "demo.flow": MAIN,
-      "sys.md": "根目录模板",
+      "sys.prompt": "根目录模板",
     }),
   );
   assert.deepEqual(r.errors, []);
@@ -77,7 +77,7 @@ test("包：宏体里的 ${...} 原样保留（宏不是 flow 语法的一部分
 /* ══════════════ ② 错误 ══════════════ */
 
 test("包：缺主文件 → 明确报错", () => {
-  const r = assemblePackage(pkg({ "prompts/sys.md": "x" }));
+  const r = assemblePackage(pkg({ "prompts/sys.prompt": "x" }));
   assert.ok(r.errors.length > 0);
   assert.match(r.errors[0]!.message, /没有主文件 demo\.flow/);
 });
@@ -86,8 +86,8 @@ test("包：两个文件同名 → 自动挂载冲突要报错", () => {
   const r = assemblePackage(
     pkg({
       "demo.flow": MAIN,
-      "prompts/sys.md": "a",
-      "sys.md": "b",
+      "prompts/sys.prompt": "a",
+      "sys.prompt": "b",
     }),
   );
   assert.ok(r.errors.length > 0);
@@ -110,8 +110,8 @@ test("包：宏文件语法错 → 带文件名报错", () => {
 test("包：显式 use 仍然可用（别名引用不会被自动挂载干扰）", () => {
   const r = assemblePackage(
     pkg({
-      "demo.flow": `use "prompts/raw.md" as whatever\n${MAIN}`,
-      "prompts/raw.md": "显式引用",
+      "demo.flow": `use "prompts/raw.prompt" as whatever\n${MAIN}`,
+      "prompts/raw.prompt": "显式引用",
     }),
   );
   assert.deepEqual(r.errors, []);
@@ -122,23 +122,23 @@ test("包：显式 use 仍然可用（别名引用不会被自动挂载干扰）
 
 /* ══════════════ ④ 行号映射 ══════════════ */
 
-test("包：多行 md 的 origins 能指回真实文件", () => {
+test("包：多行 prompt 的 origins 能指回真实文件", () => {
   /*
    * 注意：`use "x.md" as name` 生成的**第一行**是拼接行
    * （`prompt.name = prompt '''<首行>`），它的 origin 记在主文件上 ——
    * 这是 use 展开的既有限制，单行 md 文件因此无法定位。
    *
-   * 真实模板都是多行的，第 2 行起都能正确映射。所以这里用多行 md。
+   * 真实模板都是多行的，第 2 行起都能正确映射。所以这里用多行 prompt。
    */
   const r = assemblePackage(
     pkg({
       "demo.flow": MAIN,
-      "prompts/sys.md": "你是助手。\n第二行\n第三行",
+      "prompts/sys.prompt": "你是助手。\n第二行\n第三行",
     }),
   );
   assert.deepEqual(r.errors, []);
   assert.ok(
-    r.origins.some((o) => o.file === "prompts/sys.md"),
+    r.origins.some((o) => o.file === "prompts/sys.prompt"),
     "展开后应当保留 md 文件的行归属",
   );
 });

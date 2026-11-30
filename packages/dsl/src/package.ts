@@ -22,15 +22,15 @@
  *
  *   ① 同名 `.macros`      `<flow名>.macros`      → 宏表
  *   ② 同名 `.flow`        `<flow名>.flow`        → 主文件（入口）
- *   ③ `prompts/*.md`      每个文件名 = 变量名     → `prompt.<stem>`
- *   ④ 其它 `*.md`         同上（包根目录下）      → `prompt.<stem>`
+ *   ③ `prompts/*.prompt`  每个文件名 = 变量名     → `prompt.<stem>`
+ *   ④ 其它 `*.prompt`     同上（包根目录下）      → `prompt.<stem>`
  *
- * ③④ 生成的是 `prompt.<stem>` 变量，与 `use "x.md" as stem` 效果完全一致 ——
+ * ③④ 生成的是 `prompt.<stem>` 变量，与 `use "x.prompt" as stem` 效果完全一致 ——
  * 只是不用写 `use` 了。
  *
  * ## 显式 `use` 仍然可用
  *
- * 自动挂载不取代 `use`：`use "x.md" as 别的名字` 照常工作，用于
+ * 自动挂载不取代 `use`：`use "x.prompt" as 别的名字` 照常工作，用于
  * 「一个文件需要在不同 prompt 里以不同名字引用」的场景。两者可以混用。
  *
  * ## 为什么在 dsl 包里（而不是 server）
@@ -95,7 +95,7 @@ export const MACROS_EXT = "macros";
  *
  *   ① 找主文件 `<name>.flow` —— 没有就报错（包必须有一个入口）
  *   ② 找 `<name>.macros` —— 有就解析成宏表
- *   ③ 把 `prompts/*.md` 等自动挂成 `prompt.<stem>`，插在主文件**开头**
+ *   ③ 把 `prompts/*.prompt` 等自动挂成 `prompt.<stem>`，插在主文件**开头**
  *   ④ 在主文件里执行显式 `use` 展开
  *
  * ③ 插在最前面而不是某处，是因为 `prompt.xxx` 的可见性与定义位置无关
@@ -144,8 +144,15 @@ export function assemblePackage(pkg: FlowPackage): AssembleResult {
 
   for (const f of pkg.files) {
     if (f.path === mainPath || f.path === macrosPath) continue;
-    /* 只自动挂 .md —— 其它类型必须显式 use，避免意外把二进制/配置塞进 prompt */
-    if (extOf(f.path) !== "md") continue;
+    /*
+     * 只自动挂 `.prompt`。
+     *
+     * 为什么不用 `.md`：Markdown 是**文档格式**，与「这是一段提示词模板」
+     * 无关。`.md` 会让读者以为它只是份说明文档；而且宿主里常有一堆
+     * README.md —— 自动挂载会把它们误当成 prompt。专属扩展名让「这个
+     * 目录里哪些文件会进 prompt」一眼可辨。
+     */
+    if (extOf(f.path) !== "prompt") continue;
 
     const stem = stemOf(f.path);
     if (autoNames.has(stem)) {
