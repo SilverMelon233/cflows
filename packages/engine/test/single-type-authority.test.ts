@@ -64,25 +64,35 @@ test("引擎层不再导出 collectFieldTypes（第二套推导已删除）", ()
   );
 });
 
-test("lower 冻结全字段类型表（含响应字段）", () => {
+test("lower 冻结全字段类型表（output 是一整棵树）", () => {
   const flow = lowerMain('output.text = prompt.p;\n', [
     { path: "prompts/p.prompt", content: "hi" },
   ]);
   assert.ok(flow.fieldTypes, "lower 必须冻结类型表");
-  assert.equal(flow.fieldTypes!["output.text"]?.kind, "str");
+  /*
+   * `output` 只存一个键（整棵树），不再拆成 `output.text` 散键 ——
+   * 与 `input` 一致，`output.text` 靠 `resolveInTable` 下钻查。
+   */
+  const tree = flow.fieldTypes!["output"] as { kind: string; fields?: Record<string, { kind: string }> };
+  assert.equal(tree.kind, "object");
+  assert.equal(tree.fields?.["text"]?.kind, "str");
   assert.equal(flow.fieldTypes!["prompt.p"]?.kind, "str");
 });
 
-test("lower 冻结的表包含 __out 别名（重定向是 lower 引入的）", () => {
+test("不再有 __out 别名（output 是虚拟端点，赋值不重定向）", () => {
   const flow = lowerMain('output.text = prompt.p;\n', [
     { path: "prompts/p.prompt", content: "hi" },
   ]);
   /*
-   * `.flow` 里写 `output.text = ...`，lower 把它重定向到 `__out.text`。
-   * checker 只知道 `output.text`，别名是 lower 的事 —— 不补的话
-   * materialize 查 `__out.text` 会落空。
+   * 早先 `output.text = ...` 被重定向到 `__out.text`，再补一个 output
+   * 节点映射回去。现在没有了 —— 写 `output.text` 就是写普通字段。
    */
-  assert.equal(flow.fieldTypes!["__out.text"]?.kind, "str");
+  assert.equal(flow.fieldTypes!["__out.text"], undefined);
+  assert.equal(
+    flow.nodes.filter((n) => n.kind === "output").length,
+    0,
+    "不该再有真正的 output 节点",
+  );
 });
 
 test("空数组能从目标反推元素类型（不动点，不是单遍）", () => {
@@ -93,9 +103,13 @@ test("空数组能从目标反推元素类型（不动点，不是单遍）", ()
    * 单遍扫描做不到（扫到 b 时 output 还没处理），不动点能做到。
    */
   const flow = lowerMain("b = [];\noutput.tags = b;\n");
-  const tags = flow.fieldTypes!["output.tags"] as { kind: string; items?: { kind: string } };
-  assert.equal(tags.kind, "array");
-  assert.equal(tags.items?.kind, "str", "元素类型必须从目标反推出来");
+  const tree = flow.fieldTypes!["output"] as {
+    kind: string;
+    fields?: Record<string, { kind: string; items?: { kind: string } }>;
+  };
+  const tags = tree.fields?.["tags"];
+  assert.equal(tags?.kind, "array");
+  assert.equal(tags?.items?.kind, "str", "元素类型必须从目标反推出来");
 });
 
 test("顺序颠倒也能推导（y = x; x = prompt.p）", () => {

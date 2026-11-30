@@ -142,14 +142,33 @@ export function deriveOutputs(
   flow: StoredFlow,
   contract?: MaterializeContext["contract"],
 ): Record<string, import("@silvermelon233/cflows-schema").FieldType> {
+  /*
+   * 响应字段 = **被写入的 `output.*`**。
+   *
+   * 早先只看 output 节点的 `from`，因为那时所有 `output.x = ...` 都被
+   * lower 重定向到 `__out.x`、再补一个 output 节点汇总。现在没有这层
+   * 搬运了 —— `output.x = ...` 就是普通 assign，直接写 `output.x`。
+   */
   const out: Record<string, import("@silvermelon233/cflows-schema").FieldType> = {};
+  const add = (worldKey: string): void => {
+    if (!worldKey.startsWith("output.")) return;
+    const responseKey = worldKey.slice("output.".length);
+    const t = contract?.output[responseKey];
+    if (t) out[worldKey] = t;
+  };
+
   for (const n of flow.nodes) {
-    if (n.kind !== "output") continue;
-    for (const worldKey of Object.keys(n.from)) {
-      const responseKey = worldKey.startsWith("output.") ? worldKey.slice("output.".length) : worldKey;
-      const t = contract?.output[responseKey];
-      if (t) out[worldKey] = t;
-    }
+    /*
+     * 任何节点**写到** `output.*` 就算响应字段。
+     *
+     * `to` 是产出型的通用映射（llm / function / prompt 都有），
+     * `assign` 的键是直接目标 —— 两者都要看。
+     */
+    const to = (n as { to?: Record<string, string> }).to ?? {};
+    for (const v of Object.values(to)) add(v);
+    if (n.kind === "assign") for (const k of Object.keys(n.assign ?? {})) add(k);
+    /* 兼容旧定义（还有 output 节点的数据） */
+    if (n.kind === "output") for (const k of Object.keys(n.from)) add(k);
   }
   return out;
 }

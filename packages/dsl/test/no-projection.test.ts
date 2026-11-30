@@ -193,8 +193,13 @@ test("lower：单输出写到别的字段时，映射键仍是函数输出键", 
    * 若键误用左侧名字 `text`，运行期 `r.value.text` 会是 undefined，
    * 且输出键 `messages` 没有映射 → 直接报错。
    */
-  /* output.* 会被重定向到响应体前缀（`__out.`），键仍是 `messages` */
-  assert.deepEqual(fn.to, { messages: "__out.text" });
+  /*
+   * 键仍是函数输出键 `messages`，值是左侧字段 `output.text`。
+   *
+   * `output` 现在是虚拟端点 —— 不再重定向到 `__out.text`，
+   * 所以这里直接是 `output.text`。
+   */
+  assert.deepEqual(fn.to, { messages: "output.text" });
 });
 
 test("lower：对象输出函数写到局部变量", () => {

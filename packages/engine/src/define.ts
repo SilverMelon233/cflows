@@ -82,11 +82,23 @@ export function compileDeclaredFlow<Ctx>(
   return ok({ compiled: compiled.value, response: responseShapes(flow) });
 }
 
+/**
+ * 响应字段 → 它的 zod 形状。
+ *
+ * ## 为什么不再只看 output 节点
+ *
+ * `output` 是虚拟端点：`output.reply = ...` 现在由产出节点（llm / assign /
+ * function）**直接写**，不再有专门的 output 节点汇总。只扫 output 节点
+ * 会得到 `{}`，于是 `pickResponse` 什么都不挑 —— 对外响应恒为空。
+ *
+ * 兼容旧定义：仍带 output 节点的数据照常收。
+ */
 function responseShapes<Ctx>(flow: DeclaredFlow<Ctx>): Record<string, z.ZodType> {
   const out: Record<string, z.ZodType> = {};
   for (const n of flow.nodes) {
-    if (n.kind !== "output") continue;
-    for (const [key, schema] of Object.entries(n.outputs)) out[key] = schema;
+    for (const [key, schema] of Object.entries(n.outputs ?? {})) {
+      if (key.startsWith("output.")) out[key] = schema;
+    }
   }
   return out;
 }

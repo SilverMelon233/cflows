@@ -686,8 +686,15 @@ export function compileFlow<Ctx = unknown>(
   }
   if (cycle) issues.push({ kind: "cycle", path: cycle });
 
+  /*
+   * 暴露的字段必须存在。
+   *
+   * 用 `resolvePath` 而不是 `table.has` —— 类型表里 `output` 是**一整棵树**
+   * （契约 seed 的结果），`output.reply` 这类子路径不在表的键里，
+   * 要沿路径下钻才算查得到。
+   */
   for (const field of flow.exposes) {
-    if (!table.has(field)) issues.push({ kind: "unknown-expose", field });
+    if (!resolvePath(table, field)) issues.push({ kind: "unknown-expose", field });
   }
 
   if (issues.length > 0) return err({ flowId: flow.id, issues });

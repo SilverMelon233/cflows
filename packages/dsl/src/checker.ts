@@ -244,11 +244,23 @@ class Checker {
       this.env.seed("input", this.contract.input);
       this.producedBy.set("input", { line: 0, column: 0 });
 
-      for (const [key, t] of Object.entries(this.contract.output)) {
-        /* 契约是**权威来源**：直接 seed，不参与冲突检测 */
-        this.env.seed(`output.${key}`, t);
-        this.producedBy.set(`output.${key}`, { line: 0, column: 0 });
-      }
+      /*
+       * `output` 与 `input` **同样整棵树 seed**。
+       *
+       * 早先这里按字段拆开（`output.blocked` / `output.text` …），后果是
+       * 「`output` 这个整体」在类型表里根本不存在 —— 于是整块赋值
+       *
+       *     output = { blocked: false, text: [] }
+       *
+       * 里的 `{...}` 查不到期望类型，`[]` 退化成自由变量，收敛后报
+       * 「字段 text 的类型无法确定」。而 `output` 的类型本来是**契约
+       * 明确给定**的，完全不该推不出来。
+       *
+       * 拆散也没有好处：`resolveInTable` 本来就支持「先找根键、再沿
+       * 路径下钻」，`output.text` 照样查得到（`output` → 下钻 `text`）。
+       */
+      this.env.seed("output", { kind: "object", fields: { ...this.contract.output } });
+      this.producedBy.set("output", { line: 0, column: 0 });
     }
 
     /*
@@ -417,7 +429,7 @@ class Checker {
         ? null
         : this.inferArrayElem(v);
       for (const t of s.targets) {
-        const want = resolveInTable(this.types, t.path);
+        const want = this.expectedTypeOf(t.path) ?? resolveInTable(this.types, t.path);
         const items = own
           ?? (want?.kind === "array" ? want.items : null)
           ?? this.env.varAt(`arr:${at}`, "array 的元素类型");
@@ -426,14 +438,30 @@ class Checker {
       return;
     }
     if (v.kind === "object") {
-      /* object 字面量的字段类型逐个推出；推不出的字段用类型变量 */
-      const fields: Record<string, FieldType> = {};
-      for (const f of v.fields) {
-        const ft = this.inferLiteral(f.value);
-        fields[f.key] = (ft ??
-          this.env.varAt(`obj:${v.pos.line}:${v.pos.column}:${f.key}`, `object 字段 ${f.key}`)) as FieldType;
+      /*
+       * object 字面量：与数组同理 —— **元素类型优先从目标字段的已有类型取**
+       * （期望类型），取不到才新建类型变量。
+       *
+       * 不做传播时 `output = { blocked: false, text: [] }` 里那个 `[]`
+       * 会变成一个自由变量，收敛后仍解不出元素类型 → 报「text未定」。
+       * 而 `output` 的契约类型是明确的（`text: array<str>`），本来就能
+       * 直接定下来。
+       */
+      const at = `${v.pos.line}:${v.pos.column}`;
+      for (const t of s.targets) {
+        const wantFields = this.expectedFieldsOf(t.path);
+
+        const fields: Record<string, FieldType> = {};
+        for (const f of v.fields) {
+          const own = this.inferLiteral(f.value);
+          /* 本次字面量推不出 → 用目标的同名字段类型 → 再退到类型变量 */
+          const expected = wantFields?.[f.key] ?? null;
+          fields[f.key] = (own ??
+            expected ??
+            this.env.varAt(`obj:${at}:${f.key}`, `object 字段 ${f.key}`)) as FieldType;
+        }
+        this.declare(t.path, { kind: "object", fields }, t.pos);
       }
-      for (const t of s.targets) this.declare(t.path, { kind: "object", fields }, t.pos);
       return;
     }
     if (v.kind === "null") {
@@ -456,6 +484,44 @@ class Checker {
     const inferred = this.exprType(v);
     if (!inferred) return;
     for (const t of s.targets) this.declare(t.path, inferred, t.pos);
+  }
+
+  /**
+   * 取一个字段路径的**期望类型**（来自契约 seed）。
+   *
+   * ## 为什么不能只用 `resolveInTable`
+   *
+   * 契约是**按响应键分别 seed** 的：
+   *
+   *     seed("output.blocked", bool)
+   *     seed("output.text", array<str>)
+   *
+   * 所以 `this.types` 里根本没有 `output` 这一个键 ——
+   * `output = { blocked: false, text: [] }` 查 `output` 会落空，
+   * 里面那个 `[]` 就退化成自由变量，收敛后报「text未定」。
+   *
+   * 这里把「前缀相同的键」拼回一棵树，于是 `output` → `{blocked, text}`。
+   * 整块赋值（`output = {...}`）才有期望类型可用。
+   */
+  private expectedTypeOf(path: string): FieldType | null {
+    const direct = resolveInTable(this.types, path);
+    if (direct) return direct;
+
+    const prefix = `${path}.`;
+    const fields: Record<string, FieldType> = {};
+    for (const [k, v] of this.types) {
+      if (!k.startsWith(prefix)) continue;
+      const rest = k.slice(prefix.length);
+      if (rest.includes(".")) continue; /* 只取直接子键 */
+      fields[rest] = v;
+    }
+    return Object.keys(fields).length > 0 ? { kind: "object", fields } : null;
+  }
+
+  /** 同上，但只取 object 的字段表。 */
+  private expectedFieldsOf(path: string): Record<string, FieldType> | null {
+    const t = this.expectedTypeOf(path);
+    return t?.kind === "object" ? t.fields : null;
   }
 
   /**

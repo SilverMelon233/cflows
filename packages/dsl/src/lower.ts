@@ -28,7 +28,7 @@
 
 import type { FieldType } from "@silvermelon233/cflows-schema";
 import type { StoredFlow, StoredNode } from "@silvermelon233/cflows-schema";
-import { getBuiltinFn, type Cond } from "@silvermelon233/cflows-schema";
+import { getBuiltinFn, resolveInTable, type Cond } from "@silvermelon233/cflows-schema";
 import { getFunction } from "@silvermelon233/cflows-engine";
 import { unencodableIn } from "./cond-encodable.js";
 import { isBoolExpr, isFieldRef, isLiteralExpr, literalValueOf as literalValOf } from "./ast.js";
@@ -151,7 +151,6 @@ class Lowerer {
    *
    * 这样作者不必手写 output 节点，而引擎侧的结构完全合规。
    */
-  private readonly responseTargets = new Map<string, string>();
   private readonly ids = new IdAllocator();
   private readonly nodes: StoredNode[] = [];
   private readonly errors: LowerError[] = [];
@@ -175,16 +174,24 @@ class Lowerer {
   }
 
   /**
-   * 把赋值目标里的 `output.*` 重定向到内部字段 `out.*`。
+   * 赋值目标原样返回。
    *
-   * 返回实际要写的字段名，并记下「响应键 ← 内部字段」的映射
-   * （`run()` 最后据此生成 output 节点）。
+   * ## 为什么不再重定向
+   *
+   * 早先这里把 `output.text` 改成 `__out.text`，再补一个 output 节点
+   * 映射回去 —— 因为那时的引擎要求「响应字段必须由 output 节点产出」。
+   * 这条约束已经去掉：`output` 只是**画图时聚合出来的虚拟端点**，
+   * 写 `output.text` 和写普通变量是同一件事。
+   *
+   * 留着这层搬运只会带来麻烦：
+   *
+   *   · 类型表里多出 `__out.*` 一串别名，和 `output` 树并存
+   *   · 整块赋值（`output = {...}`）与逐字段赋值（`output.x = ...`）
+   *     产出形状不同（一个 1 节点、一个 2 节点）
+   *   · 排查时看到 `__out` 一头雾水 —— 源码里根本没有这个名字
    */
   private redirectResponseTarget(path: string): string {
-    if (!path.startsWith("output.")) return path;
-    const inner = `__out.${path.slice("output.".length)}`;
-    this.responseTargets.set(path, inner);
-    return inner;
+    return path;
   }
 
   /** 把一个语句（在条件 cond 下）展开成节点。 */
@@ -714,51 +721,43 @@ class Lowerer {
     if (this.errors.length > 0) return { flow: null, macros: this.macros, errors: this.errors };
 
     /*
-     * 生成 output 节点：`output.*` 的唯一合法产出点。
+     * **不再生成 output 节点。**
      *
-     * 作者在 `.flow` 里直接写 `output.text = ...`，lower 已把那些节点
-     * 重定向到 `out.text`。这里补一个 output 节点把它们映射回响应键：
+     * `output` 是**虚拟端点**：`output.text = ...` 就是一条普通 assign，
+     * 直接写 `output.text` 这个字段，和写 `x` 没有任何区别。
      *
-     *     output 节点  from: { "output.text": "__out.text", ... }
+     * 早先这里会做两步搬运：
      *
-     * 这样引擎的结构与手写 YAML 完全同构 —— 覆盖证明、响应校验、
-     * `collectResponseFields` 都照常工作。
+     *     output.text = ...   →  节点写 __out.text
+     *                         →  再补一个 output 节点把 __out.text 映射回去
+     *
+     * 那套设计的出发点是「引擎要求响应字段由专门的节点产出」。现在这条
+     * 约束已经去掉了（output 只是画图时聚合出来的只读节点），所以：
+     *
+     *   · 不再有 `__out.*` 这种内部别名
+     *   · 类型表里 `output` 保持一棵完整的树，不会被别名污染
+     *   · `requiredOutputs` 直接由产物推导（见下方），不再靠 output 节点
      */
-    if (this.responseTargets.size > 0) {
-      const from: Record<string, string> = {};
-      for (const [resp, inner] of this.responseTargets) from[resp] = inner;
-      this.nodes.push({
-        kind: "output",
-        id: this.ids.alloc("output", "response"),
-        from,
-      });
-    }
 
-    /* 响应字段：契约里声明的那些 */
+    /*
+     * 响应字段：契约里声明的那些。
+     *
+     * 类型表里 `output` 是**一整棵树**（契约 seed 的结果），不是散键，
+     * 所以要展开成 `output.<key>` → 类型。
+     */
     const outputs: Record<string, FieldType> = {};
-    for (const [k, t] of this.types) {
-      if (k.startsWith("output.")) outputs[k] = t;
+    const outputTree = this.types.get("output");
+    if (outputTree?.kind === "object") {
+      for (const [k, t] of Object.entries(outputTree.fields)) outputs[`output.${k}`] = t;
     }
 
     /*
-     * **冻结全字段类型表**（checker 不动点推导的收敛结果）。
+     * **类型表原样冻结**（checker 不动点推导的收敛结果）。
      *
-     * 运行期从库里读出来的定义没有源码，重跑不了 checker —— 引擎若自己
-     * 再推一遍就是第二套实现（单遍 vs 不动点，结论会不同）。所以这里
-     * 把类型表随定义一起存下来，运行期只读。
-     *
-     * 额外补两条 lower 自己引入的别名：
-     *
-     *   `__out.x`  ← `output.x`   赋值目标被重定向到内部字段
-     *
-     * 不补的话 materialize 查 `__out.text` 会落空 —— checker 只知道
-     * `output.text`，重定向是 lower 的事。
+     * 不再需要补 `__out.*` 别名 —— 赋值目标不再重定向，类型表里
+     * `output` 就是一整棵树，与契约完全一致。
      */
     const fieldTypes: Record<string, FieldType> = Object.fromEntries(this.types);
-    for (const [resp, inner] of this.responseTargets) {
-      const t = this.types.get(resp);
-      if (t) fieldTypes[inner] = t;
-    }
 
     return {
       flow: {

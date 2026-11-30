@@ -50,38 +50,44 @@ export function toDeclared(
   }
 
   /*
-   * 必需响应字段 = output 节点 from 的 key 集合。
+   * 必需响应字段 = **所有被写入的 `output.*` 字段**。
    *
-   * 不推导的话 `verifyStoredFlowForPublish` 的「穷尽」证明会跳过所有字段
+   * ## 为什么不再从 output 节点推导
+   *
+   * `output` 现在是虚拟端点：`output.text = ...` 就是普通 assign，
+   * 不再有专门的 output 节点把它们汇总起来。所以直接从节点写入里扫。
+   *
+   * ## 为什么必须推
+   *
+   * 不推的话 `verifyStoredFlowForPublish` 的「穷尽」证明会跳过所有字段
    * （它只查 required），于是「分支没覆盖全部取值」这种最危险的配置
    * 会被放过（实测踩过）。
    */
   const requiredOutputs = [
-    ...new Set([
-      /* 对外响应键（output 节点的 from key） */
-      ...built.value.nodes
-        .filter((n) => n.kind === "output")
-        .flatMap((n) => Object.keys((n as { from?: Record<string, string> }).from ?? {})),
-      /*
-       * **以及它们读的中间字段**（`__out.label`）。
-       *
-       * 为什么两者都要：output 节点本身通常无条件，所以「穷尽」检查看不出
-       * 缺口；真正可能没人产出的是它读的中间字段 —— `.flow` 里写
-       * `if c { output.label = ... }` 而漏了 else 时，`__out.label`
-       * 在某些取值下没有生产者。只用 `output.label` 会把这种漏配放过
-       * （实测踩过）。
-       */
-      ...built.value.nodes
-        .filter((n) => n.kind === "output")
-        .flatMap((n) => Object.values((n as { from?: Record<string, string> }).from ?? {})),
-    ]),
-  ];
+    ...new Set(
+      built.value.nodes.flatMap((n) => {
+        const src = n as { from?: Record<string, string>; assign?: Record<string, unknown> };
+        /* assign 的键就是目标字段；from 的键是读的字段（output 节点时代） */
+        return [
+          ...Object.keys(src.assign ?? {}),
+          ...(n.kind === "output" ? Object.keys(src.from ?? {}) : []),
+        ];
+      }),
+    ),
+  ].filter((f) => f.startsWith("output."));
 
   return ok({
     id: flow.name,
     ...(flow.description ? { description: flow.description } : {}),
     seeds: {},
     nodes: built.value.nodes as readonly AnyNode<unknown>[],
+    /*
+     * 对外暴露的字段 = 响应字段（`output.*`）。
+     *
+     * `StoredFlow.outputs` 是 lower 从契约展开的 `<key> → 类型`，
+     * 加上 `output.` 前缀就是完整路径。
+     */
+    exposes: Object.keys(flow.outputs ?? {}),
     ...(requiredOutputs.length > 0 ? { requiredOutputs } : {}),
     /*
      * **把类型表带出去**：下游 `compileFlow` 用它做权威判定。

@@ -455,6 +455,51 @@ export class TypeEnv {
       return null;
     }
 
+    /*
+     * **祖先键已存在时，把值合并进祖先，而不是新开散键。**
+     *
+     * 契约把 `output` 整棵树 seed 成一个键，于是 `output.text = ...` 这类
+     * 赋值若直接 `set("output.text", ...)`，表里就同时存在
+     * `output`（整棵树）与 `output.text`（散键）—— 两者各自演进，
+     * 查 `output` 时看不到 `text` 的新类型，整块赋值也拿不到期望类型。
+     *
+     * 所以写入子路径时先找祖先：命中就把子树合并回去，保持
+     * 「一棵树只有一个键」这个不变式（`input` 从一开始就是这样）。
+     */
+    const sep = field.indexOf(".");
+    if (sep > 0) {
+      const rootKey = field.slice(0, sep);
+      const rootType = this.fields.get(rootKey);
+      /*
+       * **只有根是一棵 object 树时才合并**。
+       *
+       * 根若是标量（`planning` 曾被单独登记成 str），说明它和这些子路径
+       * 根本不是同一个东西 —— 硬合并只会报一串莫名其妙的冲突。
+       * 这种情况让子路径**作为独立键**登记（走下面的常规路径）。
+       */
+      if (rootType && !isTypeVar(rootType) && rootType.kind === "object") {
+        const merged = this.mergeAtPath(rootType, field.slice(sep + 1), final);
+        if (!merged) {
+          if (this.conflicts.has(field)) return null;
+          const conflict: DeclareConflict = {
+            field,
+            previous: rootType,
+            incoming: final,
+            reason: note ?? "与已存在的整棵树冲突",
+          };
+          this.conflicts.set(field, conflict);
+          return conflict;
+        }
+        const mergedFinal = this.finalize(merged);
+        if (!mergedFinal) return null;
+        if (JSON.stringify(rootType) !== JSON.stringify(mergedFinal)) {
+          this.fields.set(rootKey, mergedFinal);
+          this.changedFlag = true;
+        }
+        return null;
+      }
+    }
+
     const prev = this.fields.get(field);
     if (!prev) {
       this.fields.set(field, final);
@@ -522,6 +567,51 @@ export class TypeEnv {
       this.changedFlag = true;
     }
     return null;
+  }
+
+  /**
+   * 把 `value` 合并到 `root` 的**子路径**上，返回新的根类型。
+   *
+   * 路径不存在时补上字段；已存在时**合一一**（而不是覆盖），这样
+   * `output.tags = b`（`b` 是 `array<?0>`）与契约已有的 `array<str>`
+   * 相遇时能把 `?0` 绑定成 `str`。
+   *
+   * 放在类里而不是独立函数，是因为合一需要写回变量绑定（`unifyTypes`）。
+   */
+  private mergeAtPath(
+    root: InferredType,
+    path: string,
+    value: InferredType,
+  ): InferredType | null {
+    if (!path) {
+      const u = this.unifyTypes(root, value);
+      return u.ok ? u.type : null;
+    }
+
+    const [head, ...rest] = path.split(".");
+    const tail = rest.join(".");
+
+    if (!isTypeVar(root) && root.kind === "object") {
+      const cur = root.fields[head!];
+      const next =
+        cur === undefined
+          ? rest.length === 0
+            ? value
+            : this.buildPath(rest, value)
+          : this.mergeAtPath(cur, tail, value);
+      if (!next) return null;
+      return { ...root, fields: { ...root.fields, [head!]: next as FieldType } };
+    }
+
+    /* 走到了标量上还有个 `.xxx` —— 非法子路径 */
+    return null;
+  }
+
+  /** 从一串路径段构造嵌套 object。 */
+  private buildPath(segs: readonly string[], value: InferredType): InferredType {
+    if (segs.length === 0) return value;
+    const [head, ...rest] = segs;
+    return { kind: "object", fields: { [head!]: this.buildPath(rest, value) as FieldType } };
   }
 
   /** 直接写入（用于契约 / 函数注册表这类**权威来源**，它们不该冲突）。 */
