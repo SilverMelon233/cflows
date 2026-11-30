@@ -117,8 +117,13 @@ class Checker {
   private get types(): ReadonlyMap<string, FieldType> {
     return this.env.all();
   }
-  /** 宏表：`.flow` 顶层 `helper` 定义。纯文本替换，不产生类型。 */
-  private readonly macros = new Map<string, { name: string; params: readonly string[]; body: string }>();
+  /**
+   * 宏表：来自同名 `.macros` 文件（**不在 `.flow` 里定义**）。
+   *
+   * 纯文本替换，不产生类型 —— 但模板检查要认识这些名字，
+   * 否则调用宏会被报成「未知函数或 helper」。
+   */
+  private readonly macros: Map<string, { name: string; params: readonly string[]; body: string }>;
   private readonly producedBy = new Map<string, Pos>();
   private readonly errors: CheckError[] = [];
   /**
@@ -139,8 +144,10 @@ class Checker {
   constructor(
     private readonly contract?: FlowContract,
     inputKey?: string,
+    macros?: readonly { readonly name: string; readonly params: readonly string[]; readonly body: string }[],
   ) {
     this.inputKey = inputKey ?? "input";
+    this.macros = new Map((macros ?? []).map((m) => [m.name, { ...m, params: [...m.params] }]));
   }
 
   private err(at: Pos, message: string, hint?: string): void {
@@ -330,13 +337,6 @@ class Checker {
         return;
       case "fail":
         /* fail 不产出字段 */
-        return;
-      case "prompt_macro":
-        /*
-         * 宏不产出字段、不参与类型 —— 它是纯文本替换。
-         * 宏体在**调用点**展开检查（见 template-render 的 checkTemplate）。
-         */
-        this.macros.set(s.name, { name: s.name, params: s.params, body: s.body });
         return;
     }
   }
@@ -750,9 +750,6 @@ class Checker {
         return;
       case "fail":
         this.verifyFail(s);
-        return;
-      case "prompt_macro":
-        /* 宏体在调用点展开检查，这里不单独检查 */
         return;
     }
   }
@@ -1271,8 +1268,10 @@ export function checkFlow(
   file: FlowFile,
   contract?: FlowContract,
   inputKey?: string,
+  /** 宏表（来自 `.macros` 文件）。模板检查靠它认识宏名。 */
+  macros?: readonly { readonly name: string; readonly params: readonly string[]; readonly body: string }[],
 ): CheckResult {
-  return new Checker(contract, inputKey).check(file);
+  return new Checker(contract, inputKey, macros).check(file);
 }
 
 /**

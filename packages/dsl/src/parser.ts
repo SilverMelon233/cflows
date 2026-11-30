@@ -33,7 +33,6 @@ import type {
   Pos,
   Stmt,
   TypeExpr,
-  PromptMacroStmt,
   ArithExpr,
   FieldRef,
 } from "./ast.js";
@@ -158,59 +157,16 @@ class FlowParser extends EmbeddedActionsParser {
      *   input . <ident>         → 路径赋值
      *   input . <ident> = ...   → 路径赋值
      */
-    if (isKw(this.LA(1), "prompt_macro")) {
-      return this.subTyped<PromptMacroStmt>(this.promptMacroStmt);
-    }
+    /*
+     * `prompt_macro` **不是 `.flow` 语法**。
+     *
+     * 宏有独立的文件格式 `.macros`（见 `macros.ts`）。这里不解析它，
+     * 而是走到 `assignStmt` → 报语法错误；`parseFlow` 之后会把
+     * 「以 prompt_macro 开头」的行识别出来，换成**可操作的迁移提示**。
+     */
     if (isKw(this.LA(1), "if")) return this.subTyped<IfStmt>(this.ifStmt);
     if (isKw(this.LA(1), "fail")) return this.subTyped<FailStmt>(this.failStmt);
     return this.subTyped<AssignStmt>(this.assignStmt);
-  });
-
-  /**
-   * `helper name(a, b) ''' ... '''` —— 模板局部函数定义。
-   *
-   * ## 为什么是顶层语句
-   *
-   * 定义是**代码**，不是要渲染的文本。混在 prompt 正文里就得回答
-   * 「定义本身占不占一行输出」—— 实测每个定义都会往输出里塞一个空行。
-   * 作为顶层语句，它与正文完全分离，**零输出**。
-   *
-   * ## 为什么块体也用三引号
-   *
-   * 函数体是**模板片段**（可能含中文、markdown、任意标点），必须以字符串
-   * 形式拿到，而不是逐个 token 消费。三引号定界符在 lexer 里已经是一条
-   * 完整路径（prompt 正文用的就是它），这里直接复用：
-   *
-   *   helper planLine(plan) '''
-   *    - 讲次名称:${plan.name}
-   *   ''';
-   *
-   * 顺便消除了「正文里混着 `{` `}` 要配平」的问题 —— 定界符就是边界。
-   */
-  private promptMacroStmt = this.RULE("promptMacroStmt", (): PromptMacroStmt => {
-    const start = this.CONSUME(IdentTok); /* prompt_macro 关键字 */
-    const nameTok = this.CONSUME2(IdentTok);
-    this.CONSUME(LParenTok);
-    const params: string[] = [];
-    if (!isPunct(this.LA(1), "RParen")) {
-      params.push(this.CONSUME3(IdentTok).image);
-      while (isPunct(this.LA(1), "Comma")) {
-        this.CONSUME(CommaTok);
-        if (isPunct(this.LA(1), "RParen")) break;
-        params.push(this.CONSUME3(IdentTok).image);
-      }
-    }
-    this.CONSUME(RParenTok);
-
-    const isTriple = isPunct(this.LA(1), "TripleTemplate");
-    const bodyTok = this.CONSUME(isTriple ? TripleTemplateTok : TemplateLiteralTok);
-    const body = isTriple
-      ? bodyTok.image.slice(3, -3)
-      : bodyTok.image.slice(1, -1).replace(/\\([`\\\\])/g, "$1");
-
-    if (isPunct(this.LA(1), "Semicolon")) this.CONSUME(SemicolonTok);
-
-    return { kind: "prompt_macro", name: nameTok.image, params, body, pos: posOf(start) };
   });
 
   
@@ -1219,7 +1175,57 @@ export function parseFlow(source: string): {
   }
   parserInstance.errors = [];
 
+  /*
+   * **`prompt_macro` 的迁移提示。**
+   *
+   * 宏曾经是 `.flow` 的顶层语句（0.0.30）。现在它有自己的文件格式
+   * `.macros`，`.flow` 里不再认识这个关键字 —— 语法层只会报一句
+   * 「Expecting Assign but found 'prompt_macro'」，用户不知道该怎么办。
+   *
+   * 所以这里扫一遍源码：以 `prompt_macro` 开头的行，换成一条明确指路
+   * 的错误（含行号）。找不到就不动，保持原有语法错误。
+   */
+  const macroLines = findPromptMacroLines(source);
+  if (macroLines.length > 0) {
+    const lines = new Set<number>();
+    const replaced = errors.map((e) => {
+      if (macroLines.includes(e.line)) {
+        lines.add(e.line);
+        return {
+          ...e,
+          message:
+            `prompt_macro 不能写在 .flow 里 —— 宏有独立的文件格式。\n` +
+            `  把宏定义移到 <flow名>.macros 文件（语法不变，去掉 prompt_macro 关键字）：\n` +
+            `    factLines(facts) '''...'''`,
+        };
+      }
+      return e;
+    });
+    /* 没有语法错误的行（极少见）也补一条，避免静默通过 */
+    for (const ln of macroLines) {
+      if (!lines.has(ln)) {
+        replaced.push({
+          line: ln,
+          column: 1,
+          message:
+            `prompt_macro 不能写在 .flow 里 —— 把宏定义移到 <flow名>.macros 文件。`,
+        });
+      }
+    }
+    errors.splice(0, errors.length, ...replaced);
+  }
+
   return { file: errors.length > 0 ? null : (file as unknown as FlowFile), errors };
+}
+
+/** 找出以 `prompt_macro` 开头的行号（1-based）。 */
+function findPromptMacroLines(source: string): number[] {
+  const out: number[] = [];
+  const lines = source.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    if (/^[ \t]*prompt_macro\b/.test(lines[i]!)) out.push(i + 1);
+  }
+  return out;
 }
 
 /* 避免循环导入：这里直接引 lexer 的 tokenize */

@@ -21,6 +21,21 @@
 export * from "./ast.js";
 export { tokenize, isKw, isPunct, isName, type FlowToken } from "./lexer.js";
 export { parseFlow, parseExprCode, type ParseError } from "./parser.js";
+export {
+  assemblePackage,
+  MACROS_EXT,
+  type AssembleError,
+  type AssembleResult,
+  type FlowPackage,
+  type PackageFile,
+} from "./package.js";
+export {
+  parseMacros,
+  emitMacros,
+  type MacroDef,
+  type MacrosParseError,
+  type MacrosParseResult,
+} from "./macros.js";
 export { checkFlow, type CheckResult, type CheckError } from "./checker.js";
 export { lowerFlow, type LowerResult, type LowerError, type LowerOptions } from "./lower.js";
 export { evalValue, evalCondAst, evalCode } from "./eval.js";

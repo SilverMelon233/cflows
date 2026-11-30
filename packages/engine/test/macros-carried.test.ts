@@ -59,11 +59,20 @@ const CONTRACT: FlowContract = {
  * 宏体刻意带 description 与「空值/缺失」两种分支 —— 它们正是
  * 「事实有没有被完整带出」的判据。
  */
-const SRC = `
-prompt_macro factLines(facts) '''\${for __f in facts}- [\${__f.id}] \${__f.title}: \${if __f.value == null}**缺失**\${else if len(trim(__f.value)) > 0}\${__f.value}\${else}【空值】\${endif}\${if len(trim(__f.description)) > 0}
-    > \${__f.description}\${endif}
-\${endfor}''';
+/*
+ * 宏**不在 `.flow` 里定义** —— 它有自己的文件格式 `.macros`。
+ * 这里手工构造宏体（与 `.macros` 解析出来的结构一致），通过
+ * `lowerFlow({ macros })` 注入。
+ */
+const MACRO_BODY =
+  "\${for __f in facts}- [\${__f.id}] \${__f.title}: " +
+  "\${if __f.value == null}**缺失**\${else if len(trim(__f.value)) > 0}\${__f.value}\${else}【空值】\${endif}" +
+  "\${if len(trim(__f.description)) > 0}\n    > \${__f.description}\${endif}\n" +
+  "\${endfor}";
 
+const MACROS = [{ name: "factLines", params: ["facts"], body: MACRO_BODY }];
+
+const SRC = `
 prompt.usr = prompt '''# 学情字段
 \${factLines(input.facts)}''';
 
@@ -73,9 +82,9 @@ output.text = llm.text(profile="main", user=prompt.usr);
 function lowered() {
   const parsed = parseFlow(SRC);
   assert.deepEqual(parsed.errors, [], "应当能解析");
-  const checked = checkFlow(parsed.file!, CONTRACT, "input");
+  const checked = checkFlow(parsed.file!, CONTRACT, "input", MACROS);
   assert.deepEqual(checked.errors.map((e) => e.message), [], "应当通过检查");
-  const r = lowerFlow(parsed.file!, { name: "t", checked });
+  const r = lowerFlow(parsed.file!, { name: "t", checked, macros: MACROS });
   assert.deepEqual(r.errors.map((e) => e.message), [], "应当能 lower");
   return r;
 }

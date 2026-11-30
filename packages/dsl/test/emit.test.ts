@@ -206,23 +206,13 @@ test("往返：含反引号的正文 → 改用三引号", () => {
   assert.match(emitted, /'''/, "应当用三引号包");
 });
 
-/* ══════════════ 五、宏 ══════════════ */
+/* ══════════════ 五、宏（已移出 .flow，见 macros.test.ts） ══════════════ */
 
-test("往返：helper 宏定义（定义本身）", () => {
-  /*
-   * 只验证「宏定义能被生成回来」。
-   *
-   * **已知问题**：`checkFlow` 的模板检查在宏注册之前跑，所以
-   * 「模板里调用本文件定义的宏」会报「未知函数或 helper」。
-   * 这是 checker 的执行顺序缺陷，与 emit 无关 —— 用不含调用的
-   * 用例避开它，别把两件事混在一个测试里。
-   */
-  const emitted = assertEquivalent(`
-prompt_macro fmtLine(name) \`- \${name}\`;
-output.text = prompt \`x\`;
-`);
-  assert.match(emitted, /prompt_macro fmtLine\(name\)/, "宏定义应当被生成回来");
-});
+/*
+ * 宏现在有自己的文件格式 `.macros`，不是 `.flow` 的语句 —— 所以这里
+ * 没有「`.flow` 含宏定义的往返」用例。宏的解析/序列化在
+ * `macros.test.ts` 里单独测。
+ */
 
 /* ══════════════ 六、fail ══════════════ */
 
@@ -255,7 +245,6 @@ test("生成注释：默认关闭、可显式开启", () => {
 
 test("stmtRanges：区间能覆盖全部语句且不重叠", () => {
   const p = parseFlow(`
-prompt_macro a(x) \`A\`;
 output.n = len(input.tags);
 if input.score > 0: output.ok = true;
 if !(input.score > 0): output.ok = false;
