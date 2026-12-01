@@ -225,8 +225,14 @@ export function displayType(t: FieldType): string {
       case "float":
       case "bool":
         return t.kind;
+      /*
+       * enum 要**写明它是 enum**，而不是只列取值。
+       *
+       * 只写 `"PLAN" | "COURSE"` 看起来像「str 的某两个值」，读者不知道
+       * 这是个封闭集合（写别的值会被拒绝）。带上 `enum` 前缀才说明性质。
+       */
       case "enum":
-        return t.values.map((v) => JSON.stringify(v)).join(" | ");
+        return `enum(${t.values.map((v) => JSON.stringify(v)).join(" | ")})`;
       case "array":
         return `array<${displayType(t.items)}>`;
       case "object":
@@ -235,7 +241,14 @@ export function displayType(t: FieldType): string {
           .join(", ")} }`;
     }
   })();
-  return t.nullish ? `${base} | null` : base;
+  /*
+   * 可空用 `?` 后缀（`str?` / `array<str>?`），不用 `| null`。
+   *
+   * `| null` 会被误读成「联合类型：str 或 null」—— 那是「值可能是 null」，
+   * 与「字段可缺失」（nullish 同时涵盖 undefined）不是一回事。`?` 是
+   * 紧凑且惯用的可空标记。
+   */
+  return t.nullish ? `${base}?` : base;
 }
 
 /** 一个端点的展示行（gron 风格）。 */
