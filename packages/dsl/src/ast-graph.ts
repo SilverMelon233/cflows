@@ -81,6 +81,13 @@ export interface AstNodeContent {
   readonly promptPath?: string;
   /** 页面里所有可选的 prompt 文件（供「选择使用哪个文件」）。 */
   readonly promptFiles?: readonly string[];
+  /**
+   * 正文切成片段后的结果（含类型与语义分类）。
+   *
+   * 前端据此把 `${...}` 渲染成标签 —— 文本照常可读，hover 能看到类型。
+   * 与 `body` 二选一：要精确文本用 `body`，要带标注用这个。
+   */
+  readonly segments?: readonly import("./prompt-segments.js").PromptSegment[];
 
   /* ── llm ── */
 
@@ -220,6 +227,21 @@ function literalText(v: unknown): string {
 
 /* ══════════════ 判断节点类别 ══════════════ */
 
+/**
+ * assign 节点卡片上的**副标题**：右值是什么。
+ *
+ *   `""`                 → `"\"\""`（空串字面量）
+ *   `prompt.feedback`    → `prompt.feedback`
+ *   `llm.text(…)`        → `llm.text(…)`
+ *   `text.splitMessages(…)` → `text.splitMessages(…)`
+ *   `a + 1`              → `a + 1`（算术/拼接用 kind 名）
+ *
+ * 目的：让「赋值给谁」在标题上、「赋的是什么」在副标题上，一眼看全。
+ */
+function assignDetail(c: { kind: AstNode["kind"]; detail: string }): string {
+  return c.detail;
+}
+
 function classify(v: Expr | { kind: string }): { kind: AstNode["kind"]; detail: string } {
   switch (v.kind) {
     case "template":
@@ -266,6 +288,35 @@ function classify(v: Expr | { kind: string }): { kind: AstNode["kind"]; detail: 
  *
  * 所有类别都支持 `removeStmt`。
  */
+/**
+ * 一条**赋值语句**的编辑项。
+ *
+ * 基础是「改左值 + 改右侧表达式」，再按右值补：
+ *
+ *   右值是 llm 调用   → + `setLlm`（模式 / 模型 / 重试 / 输出结构）
+ *   右值是 prompt 文件 → 无额外项（换文件走 `content.promptFiles`，
+ *                        改正文走「打开文件」—— 正文不在 `.flow` 里）
+ *
+ * 早先这里按 `kind` 判断（`prompt` / `llm` 各一个分支），现在所有赋值
+ * 都是 `assign`，只能看**右值**。
+ */
+function editableForAssign(
+  c: { kind: AstNode["kind"] },
+  value: Expr | { kind: string },
+): string[] {
+  const base = ["setTarget", "setExpr", "removeStmt"];
+  /* llm 调用多一套参数编辑 */
+  if (c.kind === "llm") return ["setTarget", "setLlm", "removeStmt"];
+  /*
+   * `x = prompt.y` —— 只读引用，没有额外编辑项。
+   * 换文件靠下拉（`content.promptFiles`），正文去文件里改。
+   */
+  if (value.kind === "field" && (value as { path?: string }).path?.startsWith("prompt.")) {
+    return base;
+  }
+  return base;
+}
+
 function editableOf(kind: AstNode["kind"]): string[] {
   const base = ["removeStmt"];
   switch (kind) {
@@ -350,6 +401,8 @@ export function astToGraph(
     readonly promptFiles?: readonly string[];
     readonly profiles?: readonly string[];
     readonly promptPathOf?: (body: string) => string | null;
+    /** 把正文切成带类型标注的片段（前端渲染标签用）。 */
+    readonly segmentsOf?: (body: string) => readonly import("./prompt-segments.js").PromptSegment[];
   },
 ): Result<AstGraph, string> {
   /** 包内全部 prompt 文件（供「选择使用哪个文件」）。 */
@@ -358,6 +411,16 @@ export function astToGraph(
   const promptFileOf = (body: string): string => ctx?.promptPathOf?.(body) ?? "";
   /** 可选模型档位。 */
   const profileNames: readonly string[] = ctx?.profiles ?? [];
+
+/**
+ * `prompt.xxx` → `prompts/xxx.prompt`。
+ *
+ * 装配器把 `prompts/<stem>.prompt` 挂成 `prompt.<stem>`，所以反查就是
+ * 加前缀 + 后缀。找不到（不在 `promptFiles` 里）时仍然给出**推测路径** ——
+ * 编辑器至少能提示「应该放在哪」，而不是让人对着空下拉发呆。
+ */
+  const promptPathForRef = (ref: string): string =>
+    `prompts/${ref.slice("prompt.".length)}.prompt`;
   const nodes: AstNode[] = [];
   const conds: { stmtId: string; cond: string }[] = [];
   /**
@@ -418,9 +481,24 @@ export function astToGraph(
          */
         const label = s.targets.map((t) => t.path).join(", ");
         const c = classify(s.value);
-        /* `output.*` 的目标走 assign 类别，其余按右侧表达式分类 */
+
+        /*
+         * **每条 `a = b` 都是 assign 语句。**
+         *
+         * 早先按**右值形状**分类：右值是模板 → `prompt`、是 llm 调用 →
+         * `llm`、是字段引用 → `value`。那是错的：
+         *
+         *   · 一条赋值语句的**种类**由语法决定，与右值无关 ——
+         *     `feedback = prompt.feedback` 和 `x = 1` 是同一类语句
+         *   · `value` 这个分类把「字面量」和「字段引用」混在一起，
+         *     读者分不清；而 `feedback = prompt.feedback` 显示成 VALUE
+         *     更是莫名其妙
+         *
+         * 右值是什么记在 `detail` 里（`prompt.feedback` / `llm.text(…)`），
+         * 图上照样看得出它调了什么。
+         */
+        const kind = "assign";
         const isOutputAssign = s.targets.some((t) => t.path.startsWith("output."));
-        const kind = isOutputAssign ? "assign" : c.kind;
 
         const targetText = label;
         const targetIsOutput = s.targets.some((t) => t.path.startsWith("output."));
@@ -441,6 +519,7 @@ export function astToGraph(
             body: tpl.body,
             promptPath: file,
             promptFiles: allPromptFiles(),
+            ...(ctx?.segmentsOf ? { segments: ctx.segmentsOf(tpl.body) } : {}),
           };
         } else if (c.kind === "llm") {
           const call = s.value as { fn: string; args: readonly { name: string; value: unknown }[] };
@@ -475,6 +554,23 @@ export function astToGraph(
         } else if (c.kind === "fail") {
           /* fail 不走这里（下面单独处理），保底 */
           content = { expr: src(s.value) };
+        } else if (s.value.kind === "field" && s.value.path.startsWith("prompt.")) {
+          /*
+           * **`x = prompt.y` —— 读一个 prompt 文件。**
+           *
+           * 它本质是「用哪个提示词」，与内联模板等价，所以也给
+           * `promptFiles` / `promptPath`：编辑器可以下拉换文件，
+           * 而不是让用户手打 `prompt.xxx`。
+           *
+           * `body` 留空 —— 正文在文件里，由前端「打开文件」去改。
+           */
+          content = {
+            target: targetText,
+            targetIsOutput,
+            expr: src(s.value),
+            promptPath: promptPathForRef(s.value.path),
+            promptFiles: allPromptFiles(),
+          };
         } else {
           content = { target: targetText, targetIsOutput, expr: src(s.value) };
         }
@@ -483,13 +579,13 @@ export function astToGraph(
           id,
           kind,
           label,
-          detail: c.detail,
+          detail: assignDetail(c),
           cond,
           /*
            * 有条件 → 多一个「改条件」操作。条件作用在**这条语句**上，
            * 所以编辑器是同一个面板里的一个字段，不需要另开 if 节点。
            */
-          editable: withCond(editableOf(kind), cond),
+          editable: withCond(editableForAssign(c, s.value), cond),
           content,
         });
         return;
@@ -569,7 +665,8 @@ export function astToGraph(
 
   const inputKeys = new Set<string>();
 
-  /** 字段类型 → 展示文本（调用方格式化好，这里只做兜底）。 */
+  
+/** 字段类型 → 展示文本（调用方格式化好，这里只做兜底）。 */
   const typeText = (path: string): string => typeOf?.(path) ?? "";
 
   /**

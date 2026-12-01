@@ -33,6 +33,13 @@ export {
 } from "./package.js";
 export { findInlineText, type InlineTextIssue } from "./inline-text.js";
 export {
+  promptSegments,
+  type PromptSegment,
+  type InterpKind,
+  type MacroInfo,
+  type TypeText,
+} from "./prompt-segments.js";
+export {
   parseMacros,
   emitMacros,
   type MacroDef,
