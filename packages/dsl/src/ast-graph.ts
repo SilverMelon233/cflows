@@ -44,6 +44,78 @@ import { err, ok, type Result } from "neverthrow";
 import { producerOf, stmtIO } from "./stmt-io.js";
 
 /** 图节点（前端直接渲染）。 */
+/**
+ * 节点的**可编辑内容**（结构化，填表单用）。
+ *
+ * 前端打开编辑器不需要额外请求 —— 这里给的东西足以渲染出完整的表单。
+ * 每个字段对应 `.flow` 里这条语句的一个语法位置，一一对应。
+ */
+export interface AstNodeContent {
+  /* ── 所有赋值类共有 ── */
+
+  /**
+   * **左侧目标**（可改）。
+   *
+   *   `output.text`  写响应字段
+   *   `planning`     写局部变量
+   *
+   * 多目标解包（`a, b = f(x)`）时是数组，用 `, ` 连接。
+   */
+  readonly target?: string;
+
+  /** 左侧目标是不是响应字段（`output.*`）—— 前端据此分组展示。 */
+  readonly targetIsOutput?: boolean;
+
+  /** 右侧表达式源码（assign / expr / value 类）。 */
+  readonly expr?: string;
+
+  /* ── prompt ── */
+
+  /** prompt 正文（只读，来自 `prompts/*.prompt`）。 */
+  readonly body?: string;
+  /**
+   * 正文来自哪个文件（`prompts/xxx.prompt`）。
+   *
+   * 空串表示正文是内联的 —— 新规则下不该出现（装配层会拒绝）。
+   */
+  readonly promptPath?: string;
+  /** 页面里所有可选的 prompt 文件（供「选择使用哪个文件」）。 */
+  readonly promptFiles?: readonly string[];
+
+  /* ── llm ── */
+
+  /** `text` 或 `object`。 */
+  readonly mode?: "text" | "object";
+  /** 模型档位。 */
+  readonly profile?: string;
+  /** 直接指定模型（覆盖 profile 的默认模型）。 */
+  readonly model?: string;
+  /** 主模型失败后的备用模型。 */
+  readonly fallbackModel?: string;
+  /** 最多尝试几次。 */
+  readonly maxAttempts?: string;
+  /** 每次重试前的等待（毫秒），逗号分隔。 */
+  readonly backoffMs?: string;
+  /**
+   * `llm.object` 的 `returns={...}` —— **类型语法**源码。
+   *
+   * 例如 `{ tags: [str], type: enum("a", "b") }`。
+   */
+  readonly returns?: string;
+  /** 可选的模型档位（供下拉）。 */
+  readonly profiles?: readonly string[];
+
+  /* ── fail ── */
+
+  readonly failMode?: "critical" | "retryable";
+  readonly message?: string;
+
+  /* ── 条件（所有语句共有） ── */
+
+  /** `if` 条件源码；无条件是空串。 */
+  readonly cond?: string;
+}
+
 export interface AstNode {
   /** 语句路径，如 `"0"` / `"5.0"`。**就是 `/patch` 的 stmt 参数**。 */
   readonly id: string;
@@ -88,7 +160,7 @@ export interface AstNode {
    *   cond     { cond }
    *   其余     { expr }
    */
-  readonly content: Record<string, string>;
+  readonly content: AstNodeContent;
   /**
    * **仅 input / output 虚拟节点**：字段清单。
    *
@@ -204,14 +276,16 @@ function editableOf(kind: AstNode["kind"]): string[] {
      * 仍允许删语句（删掉「读取该 prompt」的赋值），但改正文必须走文件。
      */
     case "prompt":
-      return [...base];
+      /* 左值可改；正文在文件里（靠 `promptFiles` 换文件、`onopenfile` 编辑） */
+      return ["setTarget", ...base];
     case "llm":
-      return ["setLlmProfile", "setExpr", ...base];
+      /* 左值 + 全套模型/重试/输出结构参数 */
+      return ["setTarget", "setLlm", ...base];
     case "fail":
       return ["setFail", ...base];
-    /* `output.x = ...` 是普通赋值 —— 改右侧表达式 */
+    /* `output.x = ...` 是普通赋值 —— 左值和右侧表达式都能改 */
     case "assign":
-      return ["setExpr", ...base];
+      return ["setTarget", "setExpr", ...base];
     /* 虚拟端点：不对应任何语句，不能编辑 */
     case "input":
     case "output":
@@ -261,7 +335,29 @@ export function astToGraph(
     readonly sample: string;
     readonly depth: number;
   }[] | null,
+  /**
+   * 编辑器需要的**包级信息**（可选）。
+   *
+   * 这些是「整个 flow 共享、不随语句变化」的东西：
+   *
+   *   promptFiles  包内所有 `prompts/*.prompt` —— 供「选择使用哪个文件」
+   *   profiles     可选的模型档位 —— 供 profile 下拉
+   *   promptPath   某段正文来自哪个文件 —— 供「去文件里改」
+   *
+   * 没有它时这些字段为空，编辑器会退化成纯文本输入。
+   */
+  ctx?: {
+    readonly promptFiles?: readonly string[];
+    readonly profiles?: readonly string[];
+    readonly promptPathOf?: (body: string) => string | null;
+  },
 ): Result<AstGraph, string> {
+  /** 包内全部 prompt 文件（供「选择使用哪个文件」）。 */
+  const allPromptFiles = (): readonly string[] => ctx?.promptFiles ?? [];
+  /** 这段正文来自哪个文件；找不到返回空串。 */
+  const promptFileOf = (body: string): string => ctx?.promptPathOf?.(body) ?? "";
+  /** 可选模型档位。 */
+  const profileNames: readonly string[] = ctx?.profiles ?? [];
   const nodes: AstNode[] = [];
   const conds: { stmtId: string; cond: string }[] = [];
   /**
@@ -326,18 +422,61 @@ export function astToGraph(
         const isOutputAssign = s.targets.some((t) => t.path.startsWith("output."));
         const kind = isOutputAssign ? "assign" : c.kind;
 
-        let content: Record<string, string>;
-        if (isOutputAssign) {
-          content = { expr: src(s.value) };
-        } else if (c.kind === "prompt") {
-          content = { body: (s.value as { body: string }).body };
+        const targetText = label;
+        const targetIsOutput = s.targets.some((t) => t.path.startsWith("output."));
+
+        /*
+         * 每种节点把**它自己的全部可编辑参数**填进 content。
+         *
+         * 这里的字段与 `.flow` 语法一一对应 —— 编辑器里能改的，就是
+         * 语言支持的；反之亦然。少填一个，编辑器就少一个入口。
+         */
+        let content: AstNodeContent;
+        if (c.kind === "prompt") {
+          const tpl = s.value as { body: string };
+          const file = promptFileOf(tpl.body);
+          content = {
+            target: targetText,
+            targetIsOutput,
+            body: tpl.body,
+            promptPath: file,
+            promptFiles: allPromptFiles(),
+          };
         } else if (c.kind === "llm") {
-          const arg = (s.value as { args: readonly { name: string; value: unknown }[] }).args.find(
-            (a) => a.name === "profile",
-          );
-          content = { profile: arg ? literalText(arg.value) : "" };
-        } else {
+          const call = s.value as { fn: string; args: readonly { name: string; value: unknown }[] };
+          const argText = (name: string): string => {
+            const a = call.args.find((x) => x.name === name);
+            return a ? literalText(a.value) : "";
+          };
+          const numArg = (name: string): string => {
+            const a = call.args.find((x) => x.name === name);
+            return a && typeof (a.value as { value?: unknown }).value === "number"
+              ? String((a.value as { value: number }).value)
+              : "";
+          };
+          const arrArg = (name: string): string => {
+            const a = call.args.find((x) => x.name === name);
+            const items = (a?.value as { items?: { value?: number }[] } | undefined)?.items;
+            return items ? items.map((i) => String(i.value ?? "")).join(", ") : "";
+          };
+          const ret = call.args.find((x) => x.name === "returns");
+          content = {
+            target: targetText,
+            targetIsOutput,
+            mode: call.fn === "llm.object" ? "object" : "text",
+            profile: argText("profile"),
+            model: argText("model"),
+            fallbackModel: argText("fallbackModel"),
+            maxAttempts: numArg("maxAttempts"),
+            backoffMs: arrArg("backoffMs"),
+            ...(ret ? { returns: src(ret.value as Expr) } : {}),
+            profiles: [...profileNames],
+          };
+        } else if (c.kind === "fail") {
+          /* fail 不走这里（下面单独处理），保底 */
           content = { expr: src(s.value) };
+        } else {
+          content = { target: targetText, targetIsOutput, expr: src(s.value) };
         }
 
         nodes.push({
@@ -364,7 +503,7 @@ export function astToGraph(
           detail: `${s.mode}: ${s.message}`,
           cond,
           editable: withCond(editableOf("fail"), cond),
-          content: { mode: s.mode, message: s.message },
+          content: { failMode: s.mode, message: s.message, cond: cond ?? "" },
         });
       }
 
