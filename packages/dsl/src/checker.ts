@@ -655,49 +655,35 @@ class Checker {
     }
 
     /*
-     * **一个变量接不住多个返回值。**
+     * **多输出函数用单个变量接收 = 接住整个输出对象。**
      *
-     * 多输出函数必须按名字解包（`a, b = f(...)`）。用单个变量接
-     * 会让「这个变量到底是哪个输出」无从确定 —— 落库后运行期会
-     * 因为「输出键没有映射」直接失败，那时已经离源码很远了。
+     *   r = course.bundle(history=input);   ← r: { course, courses }
+     *   course = r.course;                  ← 再按字段取
+     *
+     * 早先要求「必须按名字解包」（`course, courses = f(...)`），但那是
+     * 唯一一处让「一条语句产出一个值」出现例外的地方 —— 图上没法画、
+     * 编辑器没法单独改某个目标。现在左侧**只允许单个目标**，多输出
+     * 一律先接整个对象、再取字段。
      */
     if (s.targets.length === 1) {
-      this.err(
-        s.pos,
-        `输出个数不符：${v.fn} 有 ${outKeys.length} 个输出（${outKeys.join(", ")}），这里只接了 1 个`,
-        `按名字解包：${outKeys.join(", ")} = ${v.fn}(...);\n` +
-          `或者把函数改成返回单个对象，再逐字段取。`,
-      );
+      const fields: Record<string, FieldType> = {};
+      for (const key of outKeys) {
+        const t = toField(spec.outputs[key]! as never);
+        if (t) fields[key] = t;
+      }
+      for (const t of s.targets) {
+        this.declare(t.path, { kind: "object", fields }, t.pos);
+      }
       return;
     }
 
-    /*
-     * 多输出解包：左侧每个名字必须等于函数的一个输出键。
-     *
-     * 有这条约束，顺序就不重要 —— 写错名字立刻报错。
-     */
+    /* 兜底：解析器已保证只有一个目标，走到这里说明 AST 被手搓过 */
     if (s.targets.length > 1) {
-      if (s.targets.length !== outKeys.length) {
-        this.err(
-          s.pos,
-          `输出个数不符：${v.fn} 有 ${outKeys.length} 个输出（${outKeys.join(", ")}），这里接了 ${s.targets.length} 个`,
-        );
-        return;
-      }
-      /* 按名字匹配（不用位置对应，避免顺序依赖） */
-      for (const target of s.targets) {
-        const key = outKeys.find((k) => k === lastSeg(target.path)) ?? null;
-        if (!key) {
-          this.err(
-            target.pos,
-            `${v.fn} 没有输出 ${lastSeg(target.path)}`,
-            `可用输出：${outKeys.join(", ")}（左侧名字必须与输出键同名）。`,
-          );
-          continue;
-        }
-        const t = toField(spec.outputs[key]! as never);
-        if (t) this.declare(target.path, t, target.pos);
-      }
+      this.err(
+        s.pos,
+        `赋值左侧只能是单个目标：${v.fn} 有 ${outKeys.length} 个输出（${outKeys.join(", ")}）`,
+        `先接住整个对象再取字段：\n  r = ${v.fn}(...);\n  a = r.${outKeys[0]};`,
+      );
       return;
     }
   }

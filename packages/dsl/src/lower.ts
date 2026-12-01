@@ -376,25 +376,45 @@ class Lowerer {
     /*
      * 普通函数：输出键 → 写入字段。
      *
-     * 只有两种形态（投影已在 checker 拒绝）：
+     * 左侧永远是**单个目标**（解析器保证）：
      *
-     *   单输出：`a = f(x)`      → 输出键是那个**唯一**的键，写到 a
-     *   多输出：`a, b = f(x)`   → 左侧名字必须与输出键同名
+     *   单输出：`a = f(x)`      → 输出键是那个唯一的键，写到 a
+     *   多输出：`r = f(x)`      → **接住整个对象**，`r` 是 `{ k1, k2, … }`
      *
-     * 单输出不能按左侧名字取键 —— 运行期 `runFunction` 会按输出键去
-     * `r.value[key]` 取，再检查每个输出键都有映射。`output.text =
-     * text.splitMessages(...)` 的输出键是 `messages`，按左侧 `text`
-     * 取会拼出 `r.value.text`（undefined），且 `messages` 无映射 → 报错。
+     * 多输出用单个变量接时，`to` 里每个输出键都映射到同一个目标 ——
+     * 运行期 `runFunction` 按输出键逐个取 `r.value[key]`，再把整个对象
+     * 写到 `r`。这样 `r.course` / `r.courses` 都能取到。
+     *
+     * 单输出不能按左侧名字取键 —— 运行期按输出键去 `r.value[key]` 取，
+     * `output.text = text.splitMessages(...)` 的输出键是 `messages`，
+     * 按左侧 `text` 取会拼出 `r.value.text`（undefined）。
      */
-    /* 单输出函数按它**真实**的输出键绑定；查不到就没有（checker 已报错） */
     const spec = getFunction(v.fn).unwrapOr(null);
     const outKeys = spec ? Object.keys(spec.outputs) : [];
     const singleKey = outKeys.length === 1 ? outKeys[0]! : null;
+    const only = s.targets[0]!.path;
 
     const to: Record<string, string> = {};
-    for (const tgt of s.targets) {
-      const key = singleKey ?? lastSeg(tgt.path);
-      to[key] = this.redirectResponseTarget(tgt.path);
+    if (singleKey) {
+      to[singleKey] = this.redirectResponseTarget(only);
+    } else {
+      /*
+       * 多输出：每个输出键写到 `<目标>.<输出键>`。
+       *
+       *   r = course.bundle(...)   →   to: { course: "r.course",
+       *                                       courses: "r.courses" }
+       *
+       * **不能全写同一个目标** —— materialize 里是
+       * `mapped[to[key]] = r.value[key]`，多个键指向同一个字段会互相
+       * 覆盖，最后只剩一个（实测：`courseBundleResult.courses` 找不到
+       * 生产者，dispatch 报 missing-input）。
+       *
+       * 写成子路径后，`r.course` / `r.courses` 各自是独立字段，
+       * 下游 `course = r.course` 能正常取到。
+       */
+      const base = this.redirectResponseTarget(only);
+      for (const key of outKeys) to[key] = `${base}.${key}`;
+      if (outKeys.length === 0) to[lastSeg(only)] = base;
     }
 
     const from: Record<string, string> = {};

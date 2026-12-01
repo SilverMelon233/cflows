@@ -243,22 +243,27 @@ class FlowParser extends EmbeddedActionsParser {
    * 赋值语句 —— `.flow` 里一切产出的来源。
    *
    *   `a = expr;`
-   *   `a, b = expr;`
    *   `a.b.c = expr;`
    *
-   * 左侧解析成路径列表；右侧是表达式或条件（`x = a > 0` 这种布尔赋值）。
+   * **左侧必须是单个目标**。早先支持 `a, b = f(x)` 这种多输出解包，
+   * 但那是唯一一处让「一条语句产出一个值」出现例外的地方：
+   *
+   *   · 图上要画成「一条语句写多个字段」，与「一个节点一个产出」冲突
+   *   · 编辑器没法单独改某个目标（改一个就得重写整行）
+   *   · 读者看不出 `a` 和 `b` 来自同一个函数的哪两个输出
+   *
+   * 统一成两步：
+   *
+   *     r = f(x);       ← 一次调用，产出一个值
+   *     a = r.a;        ← 取字段，一步一个
+   *
+   * 右侧是表达式或条件（`x = a > 0` 这种布尔赋值）。
    */
   private assignStmt = this.RULE("assignStmt", (): AssignStmt => {
     const start = posOf(this.LA(1));
     const targets: { path: string; pos: Pos }[] = [];
 
-    const first = this.parsePathWithPos();
-    targets.push(first);
-
-    while (isPunct(this.LA(1), "Comma")) {
-      this.CONSUME(CommaTok);
-      targets.push(this.parsePathWithPos());
-    }
+    targets.push(this.parsePathWithPos());
 
     this.CONSUME(AssignTok);
     /*

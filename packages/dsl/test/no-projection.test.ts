@@ -157,27 +157,17 @@ test("允许：单输出直接赋值（左侧名字不必等于输出键）", ()
   assert.deepEqual(e, []);
 });
 
-test("允许：多输出按名字解包（兼容保留）", () => {
-  const e = errors("rows, count = np.multi(q=input.q);\noutput.rows = rows;\noutput.count = count;");
+test("多输出函数用单变量接 → 接住整个对象", () => {
+  const e = errors("r = np.multi(q=input.q);\noutput.rows = r.rows;\noutput.count = r.count;");
   assert.deepEqual(e, []);
 });
 
-/* ══════════════ ③ 单输出的边界 ══════════════ */
-
-test("多目标接单输出 → 报「只有 1 个输出」", () => {
-  const e = errors("a, b = np.single(q=input.q);");
-  assert.ok(e.length > 0);
-  assert.match(e.join("\n"), /只有 1 个输出/);
-});
-
-test("多输出用单目标接 → 明确报错，不静默", () => {
-  const e = errors("output.rows = np.multi(q=input.q);");
-  assert.ok(e.length > 0, "不能静默通过（运行期会报输出无映射）");
-  assert.match(e.join("\n"), /输出个数不符|解包/);
+test("多目标解包已禁止 → 语法错误", () => {
+  const p = parseFlow("a, b = np.single(q=input.q);");
+  assert.ok(p.errors.length > 0, "左侧只允许单个目标");
 });
 
 /* ══════════════ ④ lower：输出键必须是真的输出键 ══════════════ */
-
 test("lower：单输出写到别的字段时，映射键仍是函数输出键", () => {
   const p = parseFlow("output.text = np.single(q=input.q);");
   assert.equal(p.errors.length, 0);
@@ -213,13 +203,19 @@ test("lower：对象输出函数写到局部变量", () => {
   assert.deepEqual(fn.to, { result: "r" });
 });
 
-test("lower：多输出按名字映射", () => {
-  const p = parseFlow("rows, count = np.multi(q=input.q);\noutput.rows = rows;\noutput.count = count;");
+test("lower：多输出按输出键写到子路径（接住整个对象）", () => {
+  const p = parseFlow("r = np.multi(q=input.q);\noutput.rows = r.rows;\noutput.count = r.count;");
   assert.equal(p.errors.length, 0);
   const r = lowerFlow(p.file!, lowerOpts(p.file!));
   assert.equal(r.errors.length, 0, r.errors.map((e) => e.message).join(" | "));
   const fn = r.flow!.nodes.find((n) => n.kind === "function") as
     | { to?: Record<string, string> }
     | undefined;
-  assert.deepEqual(fn.to, { rows: "rows", count: "count" });
+  /*
+   * 每个输出键写到 `r.<键>`。
+   *
+   * 不能全写 `r` —— materialize 是 `mapped[to[key]] = r.value[key]`，
+   * 指向同一字段会互相覆盖，最后只剩一个（实测下游报 missing-input）。
+   */
+  assert.deepEqual(fn.to, { rows: "r.rows", count: "r.count" });
 });
