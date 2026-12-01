@@ -208,3 +208,128 @@ export function fieldKindName(t: FieldType): string {
         .join(", ")}}`;
   }
 }
+
+/* ═══════════════ 端点展示：gron 风格的行 ═══════════════ */
+
+/**
+ * 字段类型 → 展示文本。
+ *
+ * 比 `typeToSrc` 更紧凑（那是给 `.flow` 源码用的类型语法，
+ * `enum("a","b")` 那种），面向「人读端点字段」的场景。
+ */
+export function displayType(t: FieldType): string {
+  const base = ((): string => {
+    switch (t.kind) {
+      case "str":
+      case "int":
+      case "float":
+      case "bool":
+        return t.kind;
+      case "enum":
+        return t.values.map((v) => JSON.stringify(v)).join(" | ");
+      case "array":
+        return `array<${displayType(t.items)}>`;
+      case "object":
+        return `{ ${Object.entries(t.fields)
+          .map(([k, v]) => `${k}: ${displayType(v)}`)
+          .join(", ")} }`;
+    }
+  })();
+  return t.nullish ? `${base} | null` : base;
+}
+
+/** 一个端点的展示行（gron 风格）。 */
+export interface FieldLine {
+  /** 完整路径（`input.facts[0].id`）。 */
+  readonly path: string;
+  /** 类型文本。 */
+  readonly type: string;
+  /** 示例值（已格式化成源码文本，如 `"601674"` / `[]` / `null`）。 */
+  readonly sample: string;
+  /** 缩进层级（0 = 顶层字段，1+ = 展开的子字段）。 */
+  readonly depth: number;
+}
+
+/**
+ * 把一个字段类型展开成**按行**的展示（gron 风格）。
+ *
+ * ## 为什么要展开成多行
+ *
+ * 一个 `object` 类型的字段如果只显示 `{a: int, b: {c: str}}`，读者看不出
+ * 每个子字段的类型和示例值，尤其是嵌套深的时候。gron 的做法是「每行一个
+ * 叶子路径」：
+ *
+ *     input.scene.name      str            = "期中复习"
+ *     input.scene.subjectId float          = 107
+ *     input.facts[0].id     str            = "601674"
+ *
+ * 这样既能看到**形状**（有哪些叶子），又能看到**类型**和**长什么样**。
+ *
+ * ## 展开规则
+ *
+ *   object  展开成子字段（depth + 1）
+ *   array   展开成 **1 个元素**（`[0]`）—— 展示形状就够，不必给 3 条一样的数据
+ *   nullish 给 `null` 作为示例（最省事，且对空值是真实情况）
+ *
+ * @param base  路径前缀（`input` / `output`）
+ * @param t     类型
+ * @param depth 起始缩进
+ */
+export function fieldLines(base: string, t: FieldType, depth = 0): FieldLine[] {
+  const out: FieldLine[] = [];
+
+  /* 可空 → 直接给 null 示例，不再往下展开（否则示例值自相矛盾） */
+  if (t.nullish) {
+    out.push({ path: base, type: displayType(t), sample: "null", depth });
+    return out;
+  }
+
+  if (t.kind === "object") {
+    const entries = Object.entries(t.fields);
+    if (entries.length === 0) {
+      out.push({ path: base, type: displayType(t), sample: "{}", depth });
+      return out;
+    }
+    for (const [k, v] of entries) out.push(...fieldLines(`${base}.${k}`, v, depth + 1));
+    return out;
+  }
+
+  if (t.kind === "array") {
+    /*
+     * 数组：先给一行 `[]`（表示它是空数组），再展开**一个**元素展示形状。
+     *
+     * 元素行的 depth 与当前行**相同**，而不是 +1 —— 因为 `[0]` 展开的是
+     * 「这个数组装的是什么」，视觉上与数组本身平级更易读：
+     *
+     *     input.facts              array<{...}>   = []
+     *     input.facts[0].id        str             = ""
+     *
+     * （`[0]` 已经表达了层级，再缩进就多此一举。）
+     */
+    out.push({ path: `${base}`, type: displayType(t), sample: "[]", depth });
+    out.push(...fieldLines(`${base}[0]`, t.items, depth));
+    return out;
+  }
+
+  out.push({ path: base, type: displayType(t), sample: sampleOf(t), depth });
+  return out;
+}
+
+/** 标量类型的示例值（源码文本）。 */
+function sampleOf(t: FieldType): string {
+  switch (t.kind) {
+    case "str":
+      return '""';
+    case "int":
+    case "float":
+      return "0";
+    case "bool":
+      return "false";
+    case "enum":
+      return JSON.stringify(t.values[0] ?? "");
+    case "array":
+      return "[]";
+    case "object":
+      return "{}";
+  }
+}

@@ -97,11 +97,21 @@ export interface AstNode {
    *
    * 同一个 `output.x` 可能被多条语句写（不同分支），所以 stmt 可能重复。
    */
+  /**
+   * 虚拟端点（input / output）展示的字段清单。
+   *
+   * 端点**只描述契约**，与「有多少节点连到它」无关 —— 那是边的信息，
+   * 由 `deps` 承载。所以这里只给字段名 + 类型，不列「来源语句」。
+   */
   readonly fields?: readonly {
+    /** 完整路径（input 端点带 `input.` 前缀，output 端点是裸响应键）。 */
     readonly key: string;
-    readonly stmt: string | null;
-    readonly value?: string;
-    readonly cond?: string | null;
+    /** 类型文本（`str` / `array<str>` / `{ a: int }` …），推不出时为空串。 */
+    readonly type: string;
+    /** 示例值文本（`"601674"` / `0` / `[]` / `null`）。 */
+    readonly sample: string;
+    /** 缩进层级：0 = 顶层字段，1+ = object / array 展开出来的子字段。 */
+    readonly depth: number;
   }[];
 }
 
@@ -230,7 +240,28 @@ function withCond(ops: readonly string[], cond: string | null): string[] {
  *
  * `helper` 定义不输出（不产生节点）。
  */
-export function astToGraph(file: FlowFile): Result<AstGraph, string> {
+export function astToGraph(
+  file: FlowFile,
+  /**
+   * 字段 → 类型的查找器（可选）。
+   *
+   * 有它时，input / output 虚拟端点会展示每个字段的**类型**；
+   * 没有就只展示字段名。类型来自场景契约（`checkFlow` 推导后由调用方传入）。
+   */
+  typeOf?: (path: string) => string | null,
+  /**
+   * 把某个字段的类型展开成**按行**的 gron 风格清单（可选）。
+   *
+   * 有它时端点会展示「路径 / 类型 / 示例值」三列；没有就退化成
+   * 「只有字段名」。
+   */
+  linesOf?: (path: string) => readonly {
+    readonly path: string;
+    readonly type: string;
+    readonly sample: string;
+    readonly depth: number;
+  }[] | null,
+): Result<AstGraph, string> {
   const nodes: AstNode[] = [];
   const conds: { stmtId: string; cond: string }[] = [];
   /**
@@ -355,26 +386,16 @@ export function astToGraph(file: FlowFile): Result<AstGraph, string> {
    */
 
   /* 收集 `output.*` 的写入（按字段 → 来源语句） */
-  const outputFields: {
-    key: string;
-    stmt: string | null;
-    value?: string;
-    cond?: string | null;
-  }[] = [];
-  for (const { id, stmt } of flat) {
+  const outputFields: { key: string }[] = [];
+  for (const { stmt } of flat) {
     if (stmt.kind !== "assign") continue;
     for (const t of stmt.targets) {
       if (!t.path.startsWith("output.")) continue;
-      outputFields.push({ key: t.path, stmt: id, value: "", cond: null });
+      outputFields.push({ key: t.path });
     }
   }
 
-  const inputFields: {
-    key: string;
-    stmt: string | null;
-    value?: string;
-    cond?: string | null;
-  }[] = [];
+  const inputFields: { key: string }[] = [];
 
   /* ── 数据依赖边 ──
    *
@@ -409,6 +430,24 @@ export function astToGraph(file: FlowFile): Result<AstGraph, string> {
 
   const inputKeys = new Set<string>();
 
+  /** 字段类型 → 展示文本（调用方格式化好，这里只做兜底）。 */
+  const typeText = (path: string): string => typeOf?.(path) ?? "";
+
+  /**
+   * 一个字段 → 若干展示行。
+   *
+   * 优先用调用方给的 `linesOf`（它能拿完整类型并展开 object / array）；
+   * 没有就退化成「一行，只有名字 + 类型」。
+   */
+  const fieldRows = (
+    path: string,
+    label: string,
+  ): { key: string; type: string; sample: string; depth: number }[] => {
+    const lines = linesOf?.(path);
+    if (lines && lines.length > 0) return lines.map((l) => ({ ...l, key: l.path }));
+    return [{ key: label, type: typeText(path), sample: "", depth: 0 }];
+  };
+
   for (const { id: stmtId, stmt } of flat) {
     const io = stmtIO(stmt);
     if (io.isErr()) {
@@ -438,6 +477,13 @@ export function astToGraph(file: FlowFile): Result<AstGraph, string> {
    * 两个虚拟节点只在**被用到**时生成：
    * 没有 `input.*` 读取就不画 input，没有 `output.*` 写入就不画 output。
    */
+  /*
+   * 两个虚拟端点**只描述契约**：有哪些字段、各是什么类型。
+   *
+   * 「有多少节点连到它」是边的信息（`deps`），不在这里重复 —— 早先塞了
+   * 「/ N 条赋值」和每个字段的来源语句 id（`#7.0` 那种），既啰嗦又没意义：
+   * `#7.0` 是内部语句路径（第 7 条语句的 if 体内第 0 条），用户看不懂。
+   */
   if (inputKeys.size > 0) {
     const keys = [...inputKeys].sort();
     nodes.push({
@@ -448,21 +494,25 @@ export function astToGraph(file: FlowFile): Result<AstGraph, string> {
       cond: null,
       editable: [],
       content: {},
-      fields: keys.map((k) => ({ key: k, stmt: null })),
+      fields: keys.flatMap((k) => fieldRows(k, k)),
     });
   }
 
   if (outputFields.length > 0) {
+    /*
+     * 按**契约顺序**列响应字段，而不是按「谁先写它」的语句顺序 ——
+     * 契约才是权威顺序。契约里没有的（写错了字段名）排在后面。
+     */
     const keys = [...new Set(outputFields.map((f) => f.key))];
     nodes.push({
       id: "__output__",
       kind: "output",
       label: "output",
-      detail: `${keys.length} 个响应字段 / ${outputFields.length} 条赋值`,
+      detail: `${keys.length} 个响应字段`,
       cond: null,
       editable: [],
       content: {},
-      fields: outputFields,
+      fields: keys.flatMap((k) => fieldRows(k, k.replace(/^output\./, ""))),
     });
   }
 
