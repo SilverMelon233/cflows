@@ -1,6 +1,6 @@
 {
   "name": "@silvermelon233/cflows-schema",
-  "version": "0.0.45",
+  "version": "0.0.46",
   "description": "Type system for cflows: FieldType, conditions, node declarations, unification",
   "license": "MIT",
   "type": "module",

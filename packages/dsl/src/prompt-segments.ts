@@ -46,8 +46,14 @@ export type PromptSegment =
       readonly label: string;
       /** 类型文本（推不出时为空串）。 */
       readonly type: string;
-      /** 额外说明（函数签名、宏参数列表等）。 */
+      /** 一行摘要（列表里显示）。 */
       readonly hint: string;
+      /**
+       * 浮窗里的详细说明（多行）。
+       *
+       * 只读展示用 —— 前端渲染成 tooltip，**不可点击**。
+       */
+      readonly detail: readonly { readonly label: string; readonly value: string }[];
     }
   | {
       /** 块标签（`if` / `for` / `endif` …）—— 不渲染成标签，原样保留。 */
@@ -167,6 +173,11 @@ function classifyInterp(
         label: name,
         type: "text",
         hint: `宏（纯文本替换）· 参数 (${macro.params.join(", ")})`,
+        detail: [
+          { label: "类别", value: "宏（纯文本替换，不产生节点）" },
+          { label: "定义于", value: "<flow>.prompt-macros" },
+          { label: "参数", value: macro.params.length > 0 ? macro.params.join(", ") : "（无）" },
+        ],
       };
     }
 
@@ -181,6 +192,10 @@ function classifyInterp(
         label: name,
         type: "",
         hint: `内建函数 · ${name}(${argText})`,
+        detail: [
+          { label: "类别", value: "内建函数（不产生节点，纯求值）" },
+          { label: "调用", value: `${name}(${argText})` },
+        ],
       };
     }
 
@@ -196,11 +211,25 @@ function classifyInterp(
         label: name,
         type: "",
         hint: `函数 · 入参 (${Object.keys(spec.inputs).join(", ")})`,
+        detail: [
+          { label: "类别", value: "注册函数（可能产生节点）" },
+          { label: "入参", value: Object.keys(spec.inputs).join(", ") || "（无）" },
+          { label: "出参", value: Object.keys(spec.outputs).join(", ") || "（无）" },
+        ],
       };
     }
 
     /* 不认识 —— 当普通表达式 */
-    return { kind: "interp", code: src, raw, interp: "expr", label: src, type: "", hint: "" };
+    return {
+      kind: "interp",
+      code: src,
+      raw,
+      interp: "expr",
+      label: src,
+      type: "",
+      hint: "表达式",
+      detail: [{ label: "类别", value: "表达式" }, { label: "源码", value: src }],
+    };
   }
 
   /*
@@ -211,7 +240,19 @@ function classifyInterp(
    */
   const ident = /^[A-Za-z_]\w*$/.exec(src);
   if (ident && locals.has(src)) {
-    return { kind: "interp", code: src, raw, interp: "local", label: src, type: "", hint: "循环变量" };
+    return {
+      kind: "interp",
+      code: src,
+      raw,
+      interp: "local",
+      label: src,
+      type: "",
+      hint: "循环变量",
+      detail: [
+        { label: "类别", value: "循环变量" },
+        { label: "来源", value: "所在的 for 循环" },
+      ],
+    };
   }
 
   /* 字段路径（`input.scene.name` / `planning.tags` / `xs[0].id`） */
@@ -226,8 +267,22 @@ function classifyInterp(
       label: src,
       type: t ?? "",
       hint: t ? `字段 · ${t}` : "字段",
+      detail: [
+        { label: "类别", value: "字段引用" },
+        { label: "类型", value: t ?? "（推不出）" },
+        { label: "路径", value: src },
+      ],
     };
   }
 
-  return { kind: "interp", code: src, raw, interp: "expr", label: src, type: "", hint: "表达式" };
+  return {
+    kind: "interp",
+    code: src,
+    raw,
+    interp: "expr",
+    label: src,
+    type: "",
+    hint: "表达式",
+    detail: [{ label: "类别", value: "表达式" }, { label: "源码", value: src }],
+  };
 }
