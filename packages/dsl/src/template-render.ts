@@ -74,7 +74,7 @@ export interface TemplateDeps {
    *
    * 不提供时跳过。
    */
-  readonly checkCond?: (code: string) => readonly { readonly message: string; readonly hint?: string }[];
+  readonly checkCond?: (code: string, env: Readonly<Record<string, TypeInfo>>) => readonly { readonly message: string; readonly hint?: string }[];
   /** 宏表（`.flow` 顶层 `helper` 定义）。 */
   readonly macros?: ReadonlyMap<string, MacroDef>;
 }
@@ -218,7 +218,7 @@ export function checkTemplate(
               }
 
               if (deps.checkCond) {
-                for (const ci of deps.checkCond(b.cond)) {
+                for (const ci of deps.checkCond(b.cond, env)) {
                   issues.push({ ...abs(b.pos), message: ci.message, ...(ci.hint ? { hint: ci.hint } : {}) });
                 }
               }

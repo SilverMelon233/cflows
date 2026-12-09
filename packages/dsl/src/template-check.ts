@@ -136,7 +136,7 @@ export function checkTemplateBody(
         return t ? { name: fieldKindName(t), scalar: isScalarField(t), raw: t } : null;
       },
       evalExpr: () => undefined, /* 编译期不求值 */
-      checkCond: (code) => templateCondIssues(code, ctx, aliases),
+      checkCond: (code, env) => templateCondIssues(code, env, ctx, aliases),
       ...(ctx.macros ? { macros: ctx.macros } : {}),
     },
     startPos,
@@ -375,7 +375,15 @@ function exprType(
     /* 局部变量（`for` 绑定） */
     const local = env[seg];
     if (local) {
-      const base = nameToFieldType(local.name);
+      /*
+       * **优先用 `raw`（真实 FieldType）**，而不是 `name`（可读名）。
+       *
+       * `for item in xs` 把 item 绑成 { name: elem.kind, raw: elem }。若只用
+       * name（如 "object"），`nameToFieldType("object")` 会丢失字段结构 →
+       * `item.strategies` 推不出类型 → 内层 filter 的 for 容器无法解析。
+       * 与 `expr-type.ts` 的 typeOfField 口径一致：raw 优先。
+       */
+      const base = (local.raw as FieldType | undefined) ?? nameToFieldType(local.name);
       return base ? typeAtPath(base, path.split(".").slice(1).join(".")) : null;
     }
 
@@ -429,6 +437,7 @@ function exprType(
  */
 function templateCondIssues(
   code: string,
+  env: Readonly<Record<string, { readonly name: string; readonly raw?: unknown }>>,
   ctx: TemplateCheckContext,
   aliases: ReadonlyMap<string, FieldType>,
 ): { message: string; hint?: string }[] {
@@ -454,7 +463,7 @@ function templateCondIssues(
   const typeIssues: { pos: Pos; message: string; hint?: string }[] = [];
 
   const semantic = checkCondExpr(parsed.value, {
-    typeOf: (e) => exprType(e, {}, ctx, aliases, typeIssues),
+    typeOf: (e) => exprType(e, env, ctx, aliases, typeIssues),
   });
 
   return [
