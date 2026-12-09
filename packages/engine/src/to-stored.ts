@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { safeJsonSchema } from "@silvermelon233/cflows-schema";
+import { safeJsonSchema , zodDef } from "@silvermelon233/cflows-schema";
 
 import type { DeclaredFlow } from "./define.js";
 import type { AnyNode } from "./nodes.js";
@@ -173,8 +173,7 @@ function convertNode(
 
 /** 从 zod object 取出它的字段表（llm object 模式的 schema）。 */
 function schemaFields(schema: z.ZodType): Record<string, z.ZodType> {
-  const def = (schema as { _zod?: { def?: { shape?: Record<string, z.ZodType> } } })._zod?.def;
-  return def?.shape ?? {};
+  return (zodDef(schema)?.shape ?? {}) as Record<string, z.ZodType>;
 }
 
 function convertFields(

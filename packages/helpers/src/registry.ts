@@ -1,4 +1,4 @@
-import { claimOrThrow, type InvariantError } from "@silvermelon233/cflows-schema";
+import { claimOrThrow, zodDef, type InvariantError } from "@silvermelon233/cflows-schema";
 import { err, ok, type Result } from "neverthrow";
 
 
@@ -169,13 +169,12 @@ export function helperSignature(name: string): Result<string, InvariantError> {
 
 /** zod schema 的粗粒度类型名（只用于提示，不参与校验）。 */
 function zodKind(schema: import("zod").ZodType): string {
-  const t = (schema as unknown as { _zod?: { def?: { type?: string } } })._zod?.def?.type;
-  return t ?? "unknown";
+  return zodDef(schema)?.type ?? "unknown";
 }
 
 /** 若 schema 是 any / unknown（含被它们包裹），返回其种类名；否则返回 null。 */
 function looseKindOf(schema: import("zod").ZodType): string | null {
-  const t = (schema as unknown as { _zod?: { def?: { type?: string } } })._zod?.def?.type;
+  const t = zodDef(schema)?.type;
   if (t === "any") return "z.any()";
   if (t === "unknown") return "z.unknown()";
   return null;
@@ -195,8 +194,7 @@ function looseKindOf(schema: import("zod").ZodType): string | null {
  * `any` 只做布尔判断），让每个 helper 的语义和类型都清晰。
  */
 function unionKindOf(schema: import("zod").ZodType): string | null {
-  const d = (schema as unknown as { _zod?: { def?: { type?: string; innerType?: unknown } } })
-    ._zod?.def;
+  const d = zodDef(schema);
   const t = d?.type;
   if (t === "union") return "z.union(...)";
   if (t === "optional") return "z.optional(...)（等价于 T | undefined）";

@@ -5,6 +5,7 @@
  * 纯数据 + 纯逻辑，无运行时依赖（除 zod）。
  */
 export * from "./errors.js";
+export * from "./zod-introspect.js";
 export * from "./field-type.js";
 export * from "./field-types.js";
 export * from "./field-path.js";

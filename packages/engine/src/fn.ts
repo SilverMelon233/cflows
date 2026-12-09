@@ -1,3 +1,4 @@
+import { zodDef } from "@silvermelon233/cflows-schema";
 import { z } from "zod";
 import { ok, type Result } from "neverthrow";
 
@@ -61,10 +62,7 @@ export function findLooselyTyped(
 
   const walk = (schema: unknown, path: string): void => {
     if (!schema || typeof schema !== "object") return;
-    const s = schema as {
-      _zod?: { def?: { type?: string; innerType?: unknown; element?: unknown; shape?: Record<string, unknown> } };
-    };
-    const def = s._zod?.def;
+    const def = zodDef(schema);
     if (!def) return;
 
     if (def.type === "optional" || def.type === "nullable" || def.type === "default") {
@@ -208,8 +206,7 @@ export function checkFnMapping(
 
   for (const k of needIn) {
     if (gotIn.includes(k)) continue;
-    const schema = spec.inputs[k] as unknown as { _zod?: { optin?: unknown } };
-    const isOptional = schema._zod?.optin !== undefined;
+    const isOptional = zodDef(spec.inputs[k])?.optin !== undefined;
     if (!isOptional) problems.push(`节点 ${node.id} 缺少入参映射 ${k}`);
   }
   for (const k of gotIn) {

@@ -6,6 +6,7 @@
  */
 
 import { z } from "zod";
+import { withRefId } from "./zod-introspect.js";
 
 
 
@@ -83,8 +84,7 @@ export const FieldTypeSchema: z.ZodType<FieldType> = (() => {
    * 与 `CondSchema` 一致：调用方挂了 `extendZodWithOpenApi(z)` 就带 refId，
    * 避免 `zod-to-openapi` 无限展开递归 schema。
    */
-  const withOpenapi = base as unknown as { openapi?: (id: string) => z.ZodType<FieldType> };
-  return typeof withOpenapi.openapi === "function" ? withOpenapi.openapi("FieldType") : base;
+  return withRefId(base, "FieldType");
 })();
 
 /**
@@ -117,7 +117,13 @@ export function toZodPlain(t: FieldType): z.ZodType {
       case "bool":
         return z.boolean();
       case "enum":
-        return z.enum(t.values as unknown as [string, ...string[]]);
+        /*
+         * `z.enum` 要求非空元组。enum FieldType 理论上可能为空（无取值），
+         * 那时等价于「不可能的值」→ `z.never()`。
+         */
+        return t.values.length > 0
+          ? z.enum([t.values[0]!, ...t.values.slice(1)])
+          : z.never();
       case "array":
         return z.array(toZodPlain(t.items));
       case "object":

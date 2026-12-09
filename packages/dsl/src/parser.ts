@@ -129,14 +129,14 @@ class FlowParser extends EmbeddedActionsParser {
    * 与 `interpCode` 的区别：这里只解析**值/条件表达式**，不处理
    * `for` / `if` 块（那些由 template-render 的 classifyInterp 处理）。
    */
-  public expressionOnly = this.RULE("expressionOnly", (): Expr => {
+  public expressionOnly: () => Expr = this.RULE("expressionOnly", (): Expr => {
     /* `condExpr` 是 `expr` 的超集，一条规则覆盖值与条件两种形态 */
     return this.subTyped<Expr>(this.condExpr);
   });
 
   /* ══════════════ 文件 ══════════════ */
 
-  public flowFile = this.RULE("flowFile", (): FlowFile => {
+  public flowFile: () => FlowFile = this.RULE("flowFile", (): FlowFile => {
     const stmts: Stmt[] = [];
     while (!this.isAtEnd()) {
       /* 允许空语句（多余的 `;`） */
@@ -182,7 +182,7 @@ class FlowParser extends EmbeddedActionsParser {
    * promptfn **不是 `.flow` 语句** —— 它在独立文件 `<flow名>.promptfn` 里，
    * 每行以 `promptfn` 关键字开头。这个入口单独解析它，互不干扰。
    */
-  public promptFnFile = this.RULE("promptFnFile", (): PromptFnStmt[] => {
+  public promptFnFile: () => PromptFnStmt[] = this.RULE("promptFnFile", (): PromptFnStmt[] => {
     const fns: PromptFnStmt[] = [];
     while (!this.isAtEnd()) {
       /* 允许空语句（多余 `;`） */
@@ -780,7 +780,7 @@ class FlowParser extends EmbeddedActionsParser {
       this.CONSUME(LBracketTok);
       const items = this.subTyped<TypeExpr>(this.typeExpr);
       this.CONSUME(RBracketTok);
-      return { kind: "array", items, pos: p } as unknown as TypeExpr;
+      return { kind: "array", items };
     }
 
     /* {a: T, b: U} */
@@ -800,7 +800,7 @@ class FlowParser extends EmbeddedActionsParser {
         fields[keyTok.image] = this.subTyped<TypeExpr>(this.typeExpr);
       }
       this.CONSUME(RBraceTok);
-      return { kind: "object", fields, pos: p } as unknown as TypeExpr;
+      return { kind: "object", fields };
     }
 
     /* 标识符开头的：标量 / enum(...) */
@@ -818,18 +818,18 @@ class FlowParser extends EmbeddedActionsParser {
         }
       }
       this.CONSUME(RParenTok);
-      return { kind: "enum", values, pos: p } as unknown as TypeExpr;
+      return { kind: "enum", values };
     }
 
     if (name === "str" || name === "int" || name === "float" || name === "bool") {
-      return { kind: name, pos: p } as unknown as TypeExpr;
+      return { kind: name };
     }
 
     this.addParseError(
       `未知类型 ${name}（可用：str / int / float / bool / enum(...) / [...] / {...}）`,
       nameTok,
     );
-    return { kind: "str", pos: p } as unknown as TypeExpr;
+    return { kind: "str" };
   });
 
   /**
@@ -1253,7 +1253,7 @@ export function parseExprCode(code: string): Result<Expr | CondExpr, Failure> {
   parserInstance.errors = [];
 
   if (errors.length > 0) return err(fatal(errors));
-  return ok(expr as unknown as Expr | CondExpr);
+  return ok(expr);
 }
 
 const parserInstance = new FlowParser();
@@ -1328,7 +1328,7 @@ export function parseFlow(source: string): Result<FlowFile, Failure> {
   }
 
   if (errors.length > 0) return err(fatal(errors));
-  return ok(file as unknown as FlowFile);
+  return ok(file);
 }
 
 /** 找出以 `prompt_macro` 开头的行号（1-based）。 */

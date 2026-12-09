@@ -1,5 +1,5 @@
 import { err, ok, type Result } from "neverthrow";
-import { NodeKind } from "@silvermelon233/cflows-schema";
+import { NodeKind , zodDef } from "@silvermelon233/cflows-schema";
 import { z } from "zod";
 
 import type { AnyNode } from "./nodes.js";
@@ -335,10 +335,8 @@ function materializeNode(
          * 必需参数（不接受 undefined）必须显式绑定，否则运行期一定拿到 undefined。
          */
         if (param in n.from) continue;
-        const schema = spec.inputs[param] as unknown as {
-          safeParse?: (v: unknown) => { success: boolean };
-        };
-        if (schema.safeParse?.(undefined).success) continue;
+        /* 可空参数：`optin` 存在即「允许 undefined」，与 fn.ts 的判定口径一致 */
+        if (zodDef(spec.inputs[param])?.optin !== undefined) continue;
         {
           issues.push(`节点 ${n.id} 缺少参数 ${param} 的映射（函数 ${n.fn} 需要它）`);
         }

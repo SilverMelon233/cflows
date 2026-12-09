@@ -9,6 +9,7 @@
  */
 
 import { z } from "zod";
+import { withRefId } from "./zod-introspect.js";
 
 /*
  * 让 schema 具备 `.openapi({refId})`。递归 schema 要用它避免被
@@ -471,7 +472,18 @@ export type LiteralLeftCond = {
 export type OtherFieldOperand = { readonly otherField: string; readonly otherNonNull?: boolean };
 
 type LeafOperand<K extends OpName> = (typeof OPS)[K]["arity"] extends "values"
-  ? { readonly op: K; readonly values: readonly Literal[] }
+  ? K extends "elementOf"
+    ? /*
+       * elementOf 是双向的，三种承载形态（见上方注释）：
+       *   {field:容器, op, value:"a"}       左值是字面量
+       *   {field:容器, op, otherField:"x"}  左值是字段
+       *   {field:X,   op, values:[...]}     右侧是字面量元组
+       * `arity` 只描述了最后一种，前两种同样合法 —— 类型必须表达出来。
+       */
+      | { readonly op: K; readonly values: readonly Literal[] }
+      | { readonly op: K; readonly value: Literal }
+      | ({ readonly op: K } & OtherFieldOperand)
+    : { readonly op: K; readonly values: readonly Literal[] }
   : (typeof OPS)[K]["arity"] extends "none"
   ? /* 无右操作数（`isEmpty`）：只有 op + 可选的非空断言（在 LeafCond 上） */
     { readonly op: K }
@@ -832,9 +844,5 @@ function buildCondSchema(): z.ZodType<Cond> {
    * 早先只写了注释没写代码，导致 `StoredFlowSchema` 带着裸递归的
    * `Cond` 进 OpenAPI 生成，直接爆栈。
    */
-  const withRef = Cond as unknown as { openapi?: (id: string) => z.ZodType<Cond> };
-  if (typeof withRef.openapi === "function") {
-    return withRef.openapi("Cond");
-  }
-  return Cond as z.ZodType<Cond>;
+  return withRefId(Cond, "Cond");
 }

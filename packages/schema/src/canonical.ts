@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { zodDef } from "./zod-introspect.js";
 import { safeJsonSchema } from "./json-schema.js";
 
 /**
@@ -93,13 +94,10 @@ export function stableStringify(v: unknown): string {
  * 内部字段的可空性仍会区分 —— 那是真实的结构差异，不该放过。
  */
 export function ignoreNullish(schema: z.ZodType): z.ZodType {
-  const s = schema as unknown as {
-    safeParse?: (v: unknown) => { success: boolean };
-    _zod?: { def?: { innerType?: z.ZodType } };
-  };
-  const inner = s._zod?.def?.innerType;
-  if (inner && s.safeParse?.(null).success) {
-    return ignoreNullish(inner);
+  const inner = zodDef(schema)?.innerType;
+  const safeParse = (schema as { safeParse?: (v: unknown) => { success: boolean } }).safeParse;
+  if (inner && safeParse?.(null).success) {
+    return ignoreNullish(inner as z.ZodType);
   }
   return schema;
 }

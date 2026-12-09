@@ -12,6 +12,7 @@
  */
 
 import { z } from "zod";
+import { zodDef } from "./zod-introspect.js";
 
 import { safeJsonSchema } from "./json-schema.js";
 import { fromJsonSchema, type FieldType } from "./field-type.js";
@@ -47,15 +48,14 @@ export interface TypeDoc {
 
 /** zod 的 def.type（`string` / `number` / `any` …），用于判断宽松类型。 */
 function defType(schema: z.ZodType): string | undefined {
-  return (schema as unknown as { _zod?: { def?: { type?: string; innerType?: unknown } } })._zod
-    ?.def?.type;
+  return zodDef(schema)?.type;
 }
 
 /** 剥掉 optional / nullable / default 外壳后的内层 schema。 */
 function unwrap(schema: z.ZodType): z.ZodType {
   let cur: unknown = schema;
   for (let i = 0; i < 5; i++) {
-    const d = (cur as { _zod?: { def?: { type?: string; innerType?: unknown } } })._zod?.def;
+    const d = zodDef(cur);
     const t = d?.type;
     if ((t === "optional" || t === "nullable" || t === "default") && d?.innerType) {
       cur = d.innerType;

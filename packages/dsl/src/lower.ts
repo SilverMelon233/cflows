@@ -742,24 +742,26 @@ class Lowerer {
 
     /* 元素是字面量：{field:容器, op:elementOf, values:[元素]} */
     if (isLiteralExpr(c.left)) {
-      return {
-        field: container,
-        op: "elementOf",
-        values: [literalValOf(c.left)],
-      } as unknown as Cond;
+      const elem = literalValOf(c.left);
+      if (elem === undefined) {
+        /* array / object 字面量不能作为集合元素（不做复合值相等） */
+        this.err(c.left.pos, "elementOf 的左侧字面量必须是标量（str/number/bool/null）");
+        return { field: container, op: "elementOf", values: [] };
+      }
+      return { field: container, op: "elementOf", values: [elem] };
     }
 
     /* 元素是字段：{field:容器, op:elementOf, otherField:元素} */
     if (!isFieldRef(c.left)) {
       this.err(c.pos, "elementOf 的左侧必须是字段或字面量");
-      return { field: container, op: "elementOf", values: [] } as unknown as Cond;
+      return { field: container, op: "elementOf", values: [] };
     }
     return {
       field: container,
       op: "elementOf",
       otherField: c.left.path,
       ...(c.left.nonNull ? { otherNonNull: true } : {}),
-    } as unknown as Cond;
+    };
   }
 
   /* ── 入口 ── */

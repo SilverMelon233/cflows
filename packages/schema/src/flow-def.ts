@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { FieldTypeSchema } from "./field-type.js";
+import { withRefId } from "./zod-introspect.js";
 import { CondSchema } from "./cond.js";
 
 /**
@@ -48,8 +49,7 @@ const JsonValueSchema: z.ZodType<unknown> = (() => {
       z.record(z.string(), base),
     ]),
   ) as z.ZodType<unknown>;
-  const withOpenapi = base as unknown as { openapi?: (id: string) => z.ZodType<unknown> };
-  return typeof withOpenapi.openapi === "function" ? withOpenapi.openapi("JsonValue") : base;
+  return withRefId(base, "JsonValue");
 })();
 
 
