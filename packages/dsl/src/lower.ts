@@ -102,6 +102,18 @@ export interface LowerResult {
   readonly errors: readonly LowerError[];
 }
 
+/**
+ * 用户没写 `profile=` 时的**默认模型档位**。
+ *
+ *   llm.text    → "main"     普通文本生成
+ *   llm.object  → "planner"  结构化规划（通常要更强的模型）
+ *
+ * 这些是 `.flow` 语言的默认约定，不是随手字符串 —— 抽成常量避免散落、
+ * 且改动时一处生效。
+ */
+const DEFAULT_TEXT_PROFILE = "main";
+const DEFAULT_OBJECT_PROFILE = "planner";
+
 /* ══════════════ 节点 id 派生 ══════════════ */
 
 /**
@@ -367,7 +379,7 @@ class Lowerer {
           ...(argField(v, "system") ? { system_prompt: argField(v, "system") } : {}),
         },
         to: { text: first },
-        slots: llmSlots(v, "main"),
+        slots: llmSlots(v, DEFAULT_TEXT_PROFILE),
         ...(when ? { when } : {}),
       });
       return;
@@ -395,7 +407,7 @@ class Lowerer {
          * 下游引用 `planning.tags` 就找不到生产者。
          */
         to: { ns: first },
-        slots: llmSlots(v, "planner"),
+        slots: llmSlots(v, DEFAULT_OBJECT_PROFILE),
         ...(when ? { when } : {}),
       });
       return;

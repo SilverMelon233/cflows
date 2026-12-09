@@ -87,6 +87,28 @@ export interface CheckResult {
 
 /* ══════════════ 检查器 ══════════════ */
 
+/**
+ * `.flow` 的类型检查器。
+ *
+ * ## 为什么是一个大 class（而不是拆成纯函数）
+ *
+ * 所有检查方法都共享**同一份可变状态**：`env`（类型表）、`errors`
+ * （诊断累积）、`producedBy`、`promptFns`、`types`…。把它们拆成纯函数
+ * 需要把 6~8 个状态引用逐个当参数传下去，耦合噪音反而更大。所以保持一个
+ * 有状态的 class 是正确的（见 DESIGN「类 vs 纯函数」）。
+ *
+ * ## 内部结构导航（按区段阅读）
+ *
+ *   ① 基础设施     err / declare / posOf / lookup / resolveBind
+ *   ② promptfn     collectPromptFn / checkPromptFnCycles / collectCallNames /
+ *                  verifyPromptFn / exprTypeInEnv / promptFnView / checkPromptFnsOnly
+ *   ③ 入口         check
+ *   ④ 收集（第 1 遍）  collectStmt / collectAssign / collectCall /
+ *                  expectedTypeOf / expectedFieldsOf / declareIfKnown /
+ *                  declareObjectNs / inferArrayElem / inferLiteral
+ *   ⑤ 校验（第 2 遍）  verify* 系列 / checkAllTemplates / evalTemplateExprType
+ *   ⑥ 工具         nearestField / exprType
+ */
 class Checker {
   /**
    * 类型环境 —— **唯一的类型事实来源**。
