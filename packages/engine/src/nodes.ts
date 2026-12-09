@@ -306,9 +306,19 @@ async function runFunction<Ctx>(
   }
   const spec = specR.value;
 
+  /*
+   * 组装实参：**函数声明的每个参数都必有一个值**。
+   *
+   * - 映射了 → 读对应 world 字段（读不到即 null）
+   * - 没映射 → null
+   *
+   * 也就是「`key: null` ≡ 不传 key」，缺省一律填 null，与类型层（全部 nullish）
+   * 一致。函数实现自行处理 null，不需要再造一套「必填/可选」判定。
+   */
   const args: Record<string, unknown> = {};
-  for (const [param, field] of Object.entries(node.from ?? {})) {
-    args[param] = input[field];
+  for (const param of Object.keys(spec.inputs)) {
+    const field = node.from?.[param];
+    args[param] = field === undefined ? null : (input[field] ?? null);
   }
 
   const r = await spec.impl(args, ctx);

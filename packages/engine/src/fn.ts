@@ -33,20 +33,20 @@ export type FnOutput<F> = F extends TypedFunction<z.ZodRawShape, infer Out>
 
 export type FnInputKeys<F> = F extends TypedFunction<infer In, z.ZodRawShape> ? keyof In & string : never;
 
-export type OptionalKeys<S extends z.ZodRawShape> = {
-  [K in keyof S]: S[K] extends { _zod: { optin: infer O } }
-    ? O extends undefined
-      ? never
-      : K
-    : never;
-}[keyof S];
+/**
+ * 参数映射：所有键都可省略。
+ *
+ * 所有入参/出参统一按 **nullish** 处理 —— `key: null` 与「不传 key」完全等价，
+ * 缺省由服务端自动填 `null`。所以映射表是 `Partial`（任意键可省），
+ * 不再是「必需键必填 + 可选键可省」的分裂。
+ */
+export type ParamMap<S extends z.ZodRawShape> = Partial<Record<keyof S & string, string>>;
 
-export type ExactMap<K extends string> = Record<K, string>;
+/** 兼容旧名。 */
+export type RequiredMap<S extends z.ZodRawShape> = ParamMap<S>;
 
-export type RequiredMap<S extends z.ZodRawShape> = Record<
-  Exclude<keyof S & string, OptionalKeys<S> & string>,
-  string
->;
+/** 兼容旧名（所有键都可选，OptionalKeys 恒为全部键）。 */
+export type OptionalKeys<S extends z.ZodRawShape> = keyof S & string;
 
 export type FnOutputKeys<F> = F extends TypedFunction<z.ZodRawShape, infer Out>
   ? keyof Out & string
@@ -134,8 +134,8 @@ export function fnNode<In extends z.ZodRawShape, Out extends z.ZodRawShape>(opts
   id: string;
   label?: string;
   fn: TypedFunction<In, Out>;
-  from: RequiredMap<In> & Partial<Record<OptionalKeys<In> & string, string>>;
-  out: RequiredMap<Out> & Partial<Record<OptionalKeys<Out> & string, string>>;
+  from: ParamMap<In>;
+  out: ParamMap<Out>;
   when?: Cond;
   extraReads?: Record<string, z.ZodType>;
 }): FunctionNode<unknown> & { __fn: TypedFunction<In, Out> } {
@@ -204,11 +204,10 @@ export function checkFnMapping(
   const needIn = Object.keys(spec.inputs);
   const gotIn = Object.keys(node.from ?? {});
 
-  for (const k of needIn) {
-    if (gotIn.includes(k)) continue;
-    const isOptional = zodDef(spec.inputs[k])?.optin !== undefined;
-    if (!isOptional) problems.push(`节点 ${node.id} 缺少入参映射 ${k}`);
-  }
+  /*
+   * 所有入参都可省略（缺省由服务端填 null）—— 不再强制「声明的参数都要映射」。
+   * 只检查「映射了函数不存在的参数」。
+   */
   for (const k of gotIn) {
     if (!needIn.includes(k)) problems.push(`节点 ${node.id} 映射了不存在的入参 ${k}`);
   }

@@ -1,5 +1,5 @@
 import { err, ok, type Result } from "neverthrow";
-import { NodeKind , zodDef } from "@silvermelon233/cflows-schema";
+import { NodeKind } from "@silvermelon233/cflows-schema";
 import { z } from "zod";
 
 import type { AnyNode } from "./nodes.js";
@@ -325,18 +325,10 @@ function materializeNode(
           );
         }
       }
-      for (const param of inputKeys) {
-        /*
-         * 可空参数可以不给映射 —— 函数自己处理 undefined。
-         * 必需参数（不接受 undefined）必须显式绑定，否则运行期一定拿到 undefined。
-         */
-        if (param in n.from) continue;
-        /* 可空参数：`optin` 存在即「允许 undefined」，与 fn.ts 的判定口径一致 */
-        if (zodDef(spec.inputs[param])?.optin !== undefined) continue;
-        {
-          issues.push(`节点 ${n.id} 缺少参数 ${param} 的映射（函数 ${n.fn} 需要它）`);
-        }
-      }
+      /*
+       * 所有参数都可省略 —— 缺省由服务端自动填 `null`（`key: null` ≡ 不传 key）。
+       * 所以这里**不再要求**「函数声明的参数都给了映射」。函数实现自行处理 null。
+       */
 
       /*
        * 出参：默认写到 `<节点id>.<输出键>`，`outBind` 可覆盖。
