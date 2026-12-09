@@ -3,7 +3,7 @@ import { NodeKind , zodDef } from "@silvermelon233/cflows-schema";
 import { z } from "zod";
 
 import type { AnyNode } from "./nodes.js";
-import { toZod, toZodPlain, fromJsonSchema, type FieldType } from "@silvermelon233/cflows-schema";
+import { toZod, toZodPlain, type FieldType, zodToFieldType } from "@silvermelon233/cflows-schema";
 import type { StoredFlow, StoredNode } from "./store.js";
 import { getFunction } from "./functions.js";
 import { expandBlocks } from "@silvermelon233/cflows-schema";
@@ -26,11 +26,7 @@ import { type NodeFailure } from "./compile.js";
  * 转换失败返回 null（含联合类型等 FieldType 表达不了的形状）。
  */
 function toFieldType(schema: unknown): FieldType | null {
-  try {
-    return fromJsonSchema(z.toJSONSchema(schema as z.core.$ZodType, { io: "output" }) as unknown);
-  } catch {
-    return null;
-  }
+  return zodToFieldType(schema as z.ZodType, "output");
 }
 
 export interface MaterializeError {

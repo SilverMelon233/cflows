@@ -44,12 +44,10 @@ import { ownerOf, ownerLabel } from "@silvermelon233/cflows-schema";
 import { typeOfAst, nameToFieldType } from "./expr-type.js";
 import { parseExprCode } from "./parser.js";
 import { templateHelperCalls } from "./template-refs.js";
-import { z as zod } from "zod";
-import { typeAtPath, resolveInTable, sameShape, fieldKindName, ignoreNullishField, narrowDerived } from "@silvermelon233/cflows-schema";
+import { typeAtPath, resolveInTable, sameShape, fieldKindName, ignoreNullishField, narrowDerived, zodToFieldType } from "@silvermelon233/cflows-schema";
 import { TypeEnv, getBuiltinFn, isDynamicRet } from "@silvermelon233/cflows-schema";
 import { toField } from "@silvermelon233/cflows-engine";
 import { unencodableIn } from "./cond-encodable.js";
-import { fromJsonSchema } from "@silvermelon233/cflows-schema";
 import { getFunction } from "@silvermelon233/cflows-engine";
 import type { FlowContract } from "@silvermelon233/cflows-schema";
 import { isBoolExpr } from "./ast.js";
@@ -450,13 +448,7 @@ class Checker {
       const pf = this.promptFns.get(name);
       if (pf) return pf.ret;
       return helperTypeOf(name)
-        .map((ht) => {
-          try {
-            return fromJsonSchema(zod.toJSONSchema(ht.returns, { io: "output" }) as unknown);
-          } catch {
-            return null;
-          }
-        })
+        .map((ht) => zodToFieldType(ht.returns, "output"))
         .unwrapOr(null);
     };
     const t = typeOfAst(e, typeOfField, helperRet, {}, new Map());
@@ -1349,15 +1341,7 @@ class Checker {
 
     const helperRet = (name: string): FieldType | null =>
       helperTypeOf(name)
-        .map((ht) => {
-          try {
-            return fromJsonSchema(
-              zod.toJSONSchema(ht.returns, { io: "output" }) as unknown,
-            );
-          } catch {
-            return null;
-          }
-        })
+        .map((ht) => zodToFieldType(ht.returns, "output"))
         .unwrapOr(null);
 
     const t = typeOfAst(parsed.value, typeOfField, helperRet, env, aliases);
@@ -1570,15 +1554,7 @@ class Checker {
       const pf = this.promptFns.get(name);
       if (pf) return pf.ret;
       return helperTypeOf(name)
-        .map((ht) => {
-          try {
-            return fromJsonSchema(
-              zod.toJSONSchema(ht.returns, { io: "output" }) as unknown,
-            );
-          } catch {
-            return null;
-          }
-        })
+        .map((ht) => zodToFieldType(ht.returns, "output"))
         .unwrapOr(null);
     };
     const t = typeOfAst(

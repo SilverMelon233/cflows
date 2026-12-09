@@ -39,7 +39,7 @@
 import { z } from "zod";
 import type { FieldType } from "@silvermelon233/cflows-schema";
 import {
-  fromJsonSchema,
+  zodToFieldType,
   fieldKindName,
   getBuiltinFn,
   ignoreNullishField,
@@ -523,9 +523,5 @@ function accepts(got: FieldType, want: FieldType): boolean {
  * 转换失败返回 null（该 helper 用 z.any() 之类，跳过类型校验）。
  */
 function fromZod(schema: unknown): FieldType | null {
-  try {
-    return fromJsonSchema(z.toJSONSchema(schema as z.core.$ZodType, { io: "output" }));
-  } catch {
-    return null;
-  }
+  return zodToFieldType(schema as z.ZodType, "output");
 }

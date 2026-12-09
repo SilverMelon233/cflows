@@ -24,8 +24,11 @@ import { fromJsonSchema, type FieldType } from "./field-type.js";
  * 调用方应当把 null 显示成「任意类型」而不是报错 —— 这是**展示**用途，
  * 不是校验。
  */
-export function zodToFieldType(schema: z.ZodType): FieldType | null {
-  const js = safeJsonSchema(schema);
+export function zodToFieldType(
+  schema: z.ZodType,
+  io: "input" | "output" = "input",
+): FieldType | null {
+  const js = safeJsonSchema(schema, io);
   if (js.isErr()) return null;
   return fromJsonSchema(js.value as unknown);
 }

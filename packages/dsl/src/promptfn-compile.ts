@@ -35,8 +35,7 @@ import { helperTypeOf } from "@silvermelon233/cflows-helpers";
 import { checkTemplateBody } from "./template-check.js";
 import { typeOfAst } from "./expr-type.js";
 import { templateHelperCalls } from "./template-refs.js";
-import { fromJsonSchema, narrowDerived } from "@silvermelon233/cflows-schema";
-import { z as zod } from "zod";
+import { narrowDerived, zodToFieldType } from "@silvermelon233/cflows-schema";
 import type { CheckError } from "./checker.js";
 import type { CondExpr, Expr, Pos, PromptFnStmt } from "./ast.js";
 import type { FlowContract } from "@silvermelon233/cflows-schema";
@@ -352,13 +351,7 @@ function exprTypeInLocals(
     if (sig && okFns.has(name)) return sig.ret;
     if (sig && !okFns.has(name)) return null; // 失败 fn 不可用
     return helperTypeOf(name)
-      .map((ht) => {
-        try {
-          return fromJsonSchema(zod.toJSONSchema(ht.returns, { io: "output" }) as unknown);
-        } catch {
-          return null;
-        }
-      })
+      .map((ht) => zodToFieldType(ht.returns, "output"))
       .unwrapOr(null);
   };
   const t = typeOfAst(e, typeOfField, helperRet, {}, new Map());
