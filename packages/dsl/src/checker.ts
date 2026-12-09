@@ -45,7 +45,7 @@ import { typeOfAst, nameToFieldType } from "./expr-type.js";
 import { parseExprCode } from "./parser.js";
 import { templateHelperCalls } from "./template-refs.js";
 import { z as zod } from "zod";
-import { typeAtPath, resolveInTable, sameShape, fieldKindName, ignoreNullishField } from "@silvermelon233/cflows-schema";
+import { typeAtPath, resolveInTable, sameShape, fieldKindName, ignoreNullishField, narrowDerived } from "@silvermelon233/cflows-schema";
 import { TypeEnv, getBuiltinFn, isDynamicRet } from "@silvermelon233/cflows-schema";
 import { toField } from "@silvermelon233/cflows-engine";
 import { unencodableIn } from "./cond-encodable.js";
@@ -99,7 +99,8 @@ class Checker {
    */
   private readonly env = new TypeEnv();
   /** 兼容旧代码的视图：`types.get(x)` 仍然可用。 */
-  private get types(): ReadonlyMap<string, FieldType> {
+  private get types(): ReadonlyMap<string, import("@silvermelon233/cflows-schema").DerivedType> {
+    /* 检查过程中必须看到 `array<?1>` 等推导期类型（如 `b = []; output.tags = b`） */
     return this.env.all();
   }
   /**
@@ -180,7 +181,7 @@ class Checker {
    * 同一字段被登记两次时：形状一致就算通过（多个分支产同一字段是正常的），
    * 形状不一致就是**类型冲突** —— 那是必须拒的，否则下游无法确定类型。
    */
-  private declare(field: string, t: FieldType, at: Pos): void {
+  private declare(field: string, t: import("@silvermelon233/cflows-schema").InferredType, at: Pos): void {
     /*
      * **全局名空间检查** —— 字段名不能与内建函数 / helper / 模板关键字重名。
      *
@@ -232,7 +233,8 @@ class Checker {
   }
 
   private lookup(field: string, at: Pos): FieldType | null {
-    const t = resolveInTable(this.types, field);
+    const raw = resolveInTable(this.types, field);
+    const t = raw ? narrowDerived(raw) : null;
     if (!t) {
       this.err(
         at,
@@ -255,7 +257,8 @@ class Checker {
   private resolveBind(bind: string, at: Pos): FieldType | null {
     const wantElem = bind.endsWith("[]");
     const path = wantElem ? bind.slice(0, -2) : bind;
-    const base = resolveInTable(this.types, path);
+    const rawBase = resolveInTable(this.types, path);
+    const base = rawBase ? narrowDerived(rawBase) : null;
     if (!base) {
       this.err(
         at,
@@ -407,7 +410,7 @@ class Checker {
             const root = path.split(".")[0]!;
             const pt = paramEnv.get(root);
             if (pt) return typeAtPath(pt, path.split(".").slice(1).join("."));
-            return resolveInTable(this.env.all(), path);
+            return resolveInTable(this.env.finalizeAll(), path);
           },
           macros: this.macros,
           promptFns: this.promptFnView(),
@@ -439,7 +442,8 @@ class Checker {
       const root = path.split(".")[0]!;
       const lt = locals.get(root);
       if (lt) return typeAtPath(lt, path.split(".").slice(1).join("."));
-      return resolveInTable(this.types, path);
+      const r = resolveInTable(this.types, path);
+      return r ? narrowDerived(r) : null;
     };
     const helperRet = (name: string): FieldType | null => {
       /* promptfn 自身也能被调用：返回类型已知 */
@@ -455,7 +459,9 @@ class Checker {
         })
         .unwrapOr(null);
     };
-    return typeOfAst(e, typeOfField, helperRet, {}, new Map());
+    const t = typeOfAst(e, typeOfField, helperRet, {}, new Map());
+    const fin = t ? this.env.finalize(t) : null;
+    return fin ? narrowDerived(fin) : null;
   }
 
   /* ── 语句 ── */
@@ -476,7 +482,7 @@ class Checker {
     for (const s of this.promptFnDefs) this.collectPromptFn(s);
     this.checkPromptFnCycles();
     for (const s of this.promptFnDefs) this.verifyPromptFn(s);
-    return { types: this.env.all(), producedBy: this.producedBy, errors: this.errors };
+    return { types: this.env.finalizeAll(), producedBy: this.producedBy, errors: this.errors };
   }
 
   check(file: FlowFile): CheckResult {
@@ -597,7 +603,7 @@ class Checker {
      */
     this.checkAllTemplates();
 
-    return { types: this.env.all(), producedBy: this.producedBy, errors: this.errors };
+    return { types: this.env.finalizeAll(), producedBy: this.producedBy, errors: this.errors };
   }
 
   /**
@@ -700,7 +706,7 @@ class Checker {
         const items = own
           ?? (want?.kind === "array" ? want.items : null)
           ?? this.env.varAt(`arr:${at}`, "array 的元素类型");
-        this.declare(t.path, { kind: "array", items: items as FieldType }, t.pos);
+        this.declare(t.path, { kind: "array", items }, t.pos);
       }
       return;
     }
@@ -718,14 +724,13 @@ class Checker {
       for (const t of s.targets) {
         const wantFields = this.expectedFieldsOf(t.path);
 
-        const fields: Record<string, FieldType> = {};
+        const fields: Record<string, import("@silvermelon233/cflows-schema").DerivedType> = {};
         for (const f of v.fields) {
           const own = this.inferLiteral(f.value);
           /* 本次字面量推不出 → 用目标的同名字段类型 → 再退到类型变量 */
           const expected = wantFields?.[f.key] ?? null;
-          fields[f.key] = (own ??
-            expected ??
-            this.env.varAt(`obj:${at}:${f.key}`, `object 字段 ${f.key}`)) as FieldType;
+          fields[f.key] =
+            own ?? expected ?? this.env.varAt(`obj:${at}:${f.key}`, `object 字段 ${f.key}`);
         }
         this.declare(t.path, { kind: "object", fields }, t.pos);
       }
@@ -771,7 +776,8 @@ class Checker {
    * 整块赋值（`output = {...}`）才有期望类型可用。
    */
   private expectedTypeOf(path: string): FieldType | null {
-    const direct = resolveInTable(this.types, path);
+    const rawDirect = resolveInTable(this.types, path);
+    const direct = rawDirect ? narrowDerived(rawDirect) : null;
     if (direct) return direct;
 
     const prefix = `${path}.`;
@@ -780,7 +786,8 @@ class Checker {
       if (!k.startsWith(prefix)) continue;
       const rest = k.slice(prefix.length);
       if (rest.includes(".")) continue; /* 只取直接子键 */
-      fields[rest] = v;
+      const nv = narrowDerived(v);
+      if (nv) fields[rest] = nv;
     }
     return Object.keys(fields).length > 0 ? { kind: "object", fields } : null;
   }
@@ -798,7 +805,8 @@ class Checker {
    * 这里只对已有类型做一致性检查。
    */
   private declareIfKnown(field: string, literalType: FieldType, at: Pos): void {
-    const prev = resolveInTable(this.types, field);
+    const rawPrev = resolveInTable(this.types, field);
+    const prev = rawPrev ? narrowDerived(rawPrev) : null;
     if (!prev) return; /* 留给 verify 报「未知字段」 */
     if (!sameShape(ignoreNullishField(prev), ignoreNullishField(literalType))) {
       this.err(
@@ -1272,7 +1280,8 @@ class Checker {
     const aliases = new Map<string, FieldType>();
     for (const f of v.format) {
       this.verifyExpr(f.value);
-      const t = this.exprType(f.value);
+      const rawT = this.exprType(f.value);
+      const t = rawT ? narrowDerived(rawT) : null;
       if (t) aliases.set(f.name, t);
     }
     this.pendingTemplates.push({ body: v.body, pos: v.pos, aliases });
@@ -1300,7 +1309,7 @@ class Checker {
       const issues = checkTemplateBody(
         t.body,
         {
-          fieldType: (path) => resolveInTable(this.env.all(), path),
+          fieldType: (path) => resolveInTable(this.env.finalizeAll(), path),
           aliases: t.aliases,
           macros: this.macros,
           promptFns: this.promptFnView(),
@@ -1334,7 +1343,8 @@ class Checker {
       const alias = aliases.get(seg);
       if (alias) return typeAtPath(alias, path.split(".").slice(1).join("."));
       /* 全局字段 */
-      return resolveInTable(this.types, path);
+      const r = resolveInTable(this.types, path);
+      return r ? narrowDerived(r) : null;
     };
 
     const helperRet = (name: string): FieldType | null =>
@@ -1350,7 +1360,9 @@ class Checker {
         })
         .unwrapOr(null);
 
-    return typeOfAst(parsed.value, typeOfField, helperRet, env, aliases);
+    const t = typeOfAst(parsed.value, typeOfField, helperRet, env, aliases);
+    const fin = t ? this.env.finalize(t) : null;
+    return fin ? narrowDerived(fin) : null;
   }
 
 
@@ -1393,7 +1405,8 @@ class Checker {
       }
       args.forEach((a, i) => {
         this.verifyExpr(a.value);
-        const got = this.exprType(a.value);
+        const rawGot = this.exprType(a.value);
+        const got = rawGot ? narrowDerived(rawGot) : null;
         const want = pf.params[i]!;
         if (got && !sameShape(ignoreNullishField(got), ignoreNullishField(want.type))) {
           this.err(a.value.pos,
@@ -1530,7 +1543,8 @@ class Checker {
     this.verifyExpr(e);
 
     if (!want) return;
-    const got = this.exprType(e);
+    const rawGot = this.exprType(e);
+    const got = rawGot ? narrowDerived(rawGot) : null;
     if (!got) return; /* 推不出：不误报 */
 
     if (!sameShape(ignoreNullishField(got), ignoreNullishField(want))) {
@@ -1551,7 +1565,7 @@ class Checker {
    *
    * 与模板侧的区别只在「作用域」：这里没有局部变量、没有别名。
    */
-  private exprType(e: Expr): FieldType | null {
+  private exprType(e: Expr): import("@silvermelon233/cflows-schema").DerivedType | null {
     const helperRet = (name: string): FieldType | null => {
       const pf = this.promptFns.get(name);
       if (pf) return pf.ret;
@@ -1567,16 +1581,16 @@ class Checker {
         })
         .unwrapOr(null);
     };
-    return typeOfAst(
+    const t = typeOfAst(
       e,
-      (path) => resolveInTable(this.types, path),
+      (path) => { const r = resolveInTable(this.types, path); return r ?? null; },
       helperRet,
       {},
       new Map(),
       (pos, message, hint) => this.err(pos, message, hint),
       (a, b) => {
         const r = this.env.unifyTypes(a, b);
-        return r.ok ? { ok: true, type: r.type as FieldType } : { ok: false, reason: r.error.reason };
+        return r.ok ? { ok: true, type: r.type } : { ok: false, reason: r.error.reason };
       },
       /*
        * 空数组的元素类型需要一个**类型变量**占位 ——
@@ -1585,8 +1599,9 @@ class Checker {
        * key 由 `typeOfAst` 按**表达式位置**生成，跨轮次稳定
        * （`varAt` 对同一 key 返回同一个变量）。
        */
-      (key, origin) => this.env.varAt(key, origin) as unknown as FieldType,
+      (key, origin) => this.env.varAt(key, origin),
     );
+    return t ? this.env.finalize(t) : null;
   }
 
 
@@ -1628,7 +1643,7 @@ class Checker {
      * 就整个跳过）—— 两条路的覆盖范围不一致。现在合并成
      * `checkCondExpr`，**没有任何跳过分支**。
      */
-    for (const issue of checkCondExpr(c, { typeOf: (e) => this.exprType(e) })) {
+    for (const issue of checkCondExpr(c, { typeOf: (e) => { const r = this.exprType(e); return r ? narrowDerived(r) : null; } })) {
       this.err(issue.pos, issue.message, issue.hint);
     }
 

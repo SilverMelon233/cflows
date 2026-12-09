@@ -30,7 +30,7 @@
  * 所以匹配规则只在这里定义一次，两边都调用它。
  */
 
-import type { FieldType } from "./field-type.js";
+import type { FieldType, DerivedType } from "./field-type.js";
 
 /**
  * 把 `arr[0]` / `m[1:2]` 这类**下标语法**归一成点分路径（`arr.0`）。
@@ -139,13 +139,18 @@ export function drillValue(value: unknown, rest: readonly string[]): unknown {
  * `messages.$` → `items`，**不额外加 nullable** —— 调用方在说「我要元素类型」
  * （用于 `{{#each}}` 建立作用域），不是在取一个值。
  */
-export function typeAtPathTolerant(
-  root: FieldType | undefined | null,
+/**
+ * 在类型结构里沿路径下钻。**核心实现**，工作于 `DerivedType`（容器里可含
+ * 类型变量）—— 这样推导期和最终期都能用。对外暴露两个强类型包装：
+ * `typeAtPathTolerant`（FieldType 域）与 `derivedAtPath`（推导期域）。
+ */
+function drillPath(
+  root: DerivedType | undefined | null,
   rawPath: string,
-): FieldType | null {
+): DerivedType | null {
   if (!root) return null;
 
-  let cur: FieldType = root;
+  let cur: DerivedType = root;
   /** 已经穿过 array —— 之后每层都要变 nullable。 */
   let weakened = false;
 
@@ -204,6 +209,29 @@ export function typeAtPathTolerant(
     }
   }
 
+  /* 类型变量没有 nullish 概念，原样返回（推导期会继续解它） */
+  if (cur.kind === "typevar") return cur;
   return weakened ? { ...cur, nullish: true } : cur;
+}
+
+/**
+ * 最终类型域下钻（`FieldType`）。
+ *
+ * 内部 `drillPath` 产出 `DerivedType`；对纯 `FieldType` 输入，结果里不会
+ * 出现类型变量，所以收窄回 `FieldType` 是**安全的**（结构确凿）。
+ */
+export function typeAtPathTolerant(
+  root: FieldType | undefined | null,
+  rawPath: string,
+): FieldType | null {
+  return drillPath(root, rawPath) as FieldType | null;
+}
+
+/** 推导期下钻（容器里可能含类型变量）—— 供 `typeOfAst` 用。 */
+export function derivedAtPath(
+  root: DerivedType | undefined | null,
+  rawPath: string,
+): DerivedType | null {
+  return drillPath(root, rawPath);
 }
 

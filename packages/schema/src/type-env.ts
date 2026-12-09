@@ -40,31 +40,24 @@
  * 变量、要么整表不变 —— 迭代必然收敛（最多 n+1 轮，n = 类型变量数）。
  */
 
-import type { FieldType } from "./field-type.js";
+import { narrowDerived, type FieldType, type DerivedType, type TypeVar } from "./field-type.js";
 import { fieldKindName } from "./field-types.js";
-import { resolveFieldRef, typeAtPathTolerant } from "./field-path.js";
+import { resolveFieldRef, derivedAtPath } from "./field-path.js";
 
 /* ══════════════ 类型变量 ══════════════ */
 
 /**
- * 类型变量：一个「还不知道是什么」的槽。
+ * **推导期类型** `InferredType` = `DerivedType`（定义在 field-type.ts）。
  *
- * 与 FieldType 的其余 kind 不同，它**只存在于推导过程中**，绝不会进入
- * 最终类型表 —— 推导结束时仍是 pending 的变量会被报成「类型无法确定」。
+ * 这里保留 `InferredType` 这个名字给旧调用方；它现在就是递归的
+ * `DerivedType`——容器里能装类型变量。存储层用的纯 `FieldType` 不受影响。
  */
-export interface TypeVar {
-  readonly kind: "typevar";
-  /** 变量 id，报错信息里显示成 `?n`。 */
-  readonly id: number;
-  /** 这个变量代表「某个 array 的元素类型」/「某个 object 的字段类型」等。 */
-  readonly origin: string;
-}
+export type InferredType = DerivedType;
 
-/** 推导期间的类型：FieldType 加上类型变量。 */
-export type InferredType = FieldType | TypeVar;
+export type { DerivedType, TypeVar } from "./field-type.js";
 
 export function isTypeVar(t: InferredType): t is TypeVar {
-  return (t as TypeVar).kind === "typevar";
+  return (t as { kind?: string }).kind === "typevar";
 }
 
 /* ══════════════ 合一 ══════════════ */
@@ -106,8 +99,8 @@ export function unify(
     if (l.id === r.id) return { ok: true, type: l };
     return { ok: true, type: l };
   }
-  if (isTypeVar(l)) return { ok: true, type: withNullish(r as FieldType, nullishOf(r as FieldType)) };
-  if (isTypeVar(r)) return { ok: true, type: withNullish(l as FieldType, nullishOf(l as FieldType)) };
+  if (isTypeVar(l)) return { ok: true, type: withNullish(r, nullishOf(r)) };
+  if (isTypeVar(r)) return { ok: true, type: withNullish(l, nullishOf(l)) };
 
   /* 两边都是具体类型 */
   const nullish = nullishOf(l) || nullishOf(r);
@@ -131,7 +124,7 @@ export function unify(
       return { ok: true, type: withNullish({ kind: l.kind }, nullish) };
 
     case "enum": {
-      const rr = r as Extract<FieldType, { kind: "enum" }>;
+      const rr = r as Extract<DerivedType, { kind: "enum" }>;
       const same =
         l.values.length === rr.values.length &&
         l.values.every((v) => rr.values.includes(v));
@@ -149,17 +142,17 @@ export function unify(
     }
 
     case "array": {
-      const rr = r as Extract<FieldType, { kind: "array" }>;
+      const rr = r as Extract<DerivedType, { kind: "array" }>;
       const inner = unify(l.items, rr.items, resolve);
       if (!inner.ok) return inner;
       return {
         ok: true,
-        type: withNullish({ kind: "array", items: inner.type as FieldType }, nullish),
+        type: withNullish({ kind: "array", items: inner.type }, nullish),
       };
     }
 
     case "object": {
-      const rr = r as Extract<FieldType, { kind: "object" }>;
+      const rr = r as Extract<DerivedType, { kind: "object" }>;
       const lk = Object.keys(l.fields);
       const rk = Object.keys(rr.fields);
       const missing = lk.filter((k) => !(k in rr.fields));
@@ -177,7 +170,7 @@ export function unify(
           },
         };
       }
-      const fields: Record<string, FieldType> = {};
+      const fields: Record<string, DerivedType> = {};
       for (const k of lk) {
         const u = unify(l.fields[k]!, rr.fields[k]!, resolve);
         if (!u.ok) {
@@ -190,21 +183,22 @@ export function unify(
             },
           };
         }
-        fields[k] = u.type as FieldType;
+        fields[k] = u.type;
       }
       return { ok: true, type: withNullish({ kind: "object", fields }, nullish) };
     }
   }
 }
 
-function nullishOf(t: FieldType): boolean {
-  return t.nullish === true;
+function nullishOf(t: DerivedType): boolean {
+  return t.kind !== "typevar" && t.nullish === true;
 }
 
-function withNullish(t: FieldType, nullish: boolean): FieldType {
+function withNullish(t: DerivedType, nullish: boolean): DerivedType {
+  if (t.kind === "typevar") return t;
   if (!nullish) {
     const { nullish: _drop, ...rest } = t;
-    return rest as FieldType;
+    return rest;
   }
   return { ...t, nullish: true };
 }
@@ -213,8 +207,8 @@ function withNullish(t: FieldType, nullish: boolean): FieldType {
 
 export interface DeclareConflict {
   readonly field: string;
-  readonly previous: FieldType;
-  readonly incoming: FieldType;
+  readonly previous: DerivedType;
+  readonly incoming: DerivedType;
   readonly reason: string;
 }
 
@@ -225,8 +219,12 @@ export interface DeclareConflict {
  * 「这张表记 int、那张表记 str」。
  */
 export class TypeEnv {
-  /** 字段 → 已确定的类型（不含类型变量）。 */
-  private readonly fields = new Map<string, FieldType>();
+  /**
+   * 字段 → 推导期类型。**可能含未绑定类型变量**（如 `array<?1>`）——
+   * 那正是 `x = []; x ++ [1]` 能解出来的前提。对外 `get`/`all` 会收窄成
+   * 纯 `FieldType`（含未绑定变量的字段通过 `narrowDerived` 返回 null）。
+   */
+  private readonly fields = new Map<string, DerivedType>();
   /** 类型变量 id → 绑定（未绑定的变量不在表里 = pending）。 */
   private readonly bound = new Map<number, InferredType>();
   /** 迭代期间登记的「生产者」边：字段 ← 表达式，用于跨轮次求解。 */
@@ -359,7 +357,7 @@ export class TypeEnv {
       cur = next;
     }
     /* 结构里可能还嵌着变量（array<α>），一并解开 */
-    return this.resolveDeep(cur as FieldType);
+    return this.resolveDeep(cur);
   }
 
   /** 递归解开结构中的类型变量；遇到未绑定变量就保留它。 */
@@ -371,16 +369,15 @@ export class TypeEnv {
        * 元素仍是未绑定变量时**保留** `array<?n>` —— 外层形状已知。
        * 类型变量本身留在 items 里，等后续使用求解。
        */
-      return { ...t, items: items as FieldType };
+      return { ...t, items };
     }
     if (t.kind === "object") {
       /* 字段里未确定的保留成类型变量（与 array 同理） */
-      const fields = Object.fromEntries(
-        Object.entries(t.fields).map(([k, v]) => [k, this.resolveDeep(v)]),
-      ) as Record<string, FieldType>;
+      const fields: Record<string, DerivedType> = {};
+      for (const [k, v] of Object.entries(t.fields)) fields[k] = this.resolveDeep(v);
       return { ...t, fields };
     }
-    return t as FieldType;
+    return t;
   }
 
   /**
@@ -399,20 +396,38 @@ export class TypeEnv {
    * 推导结束时若仍有未解变量，由调用方（materialize）报
    * 「元素类型无法确定」，而不是在这里静默丢弃。
    */
-  finalize(t: InferredType): FieldType | null {
+  finalize(t: InferredType): DerivedType | null {
     const r = this.fullyResolve(t);
+    /* 顶层仍是变量 → 连「是数组还是字符串」都不知道，没法登记 */
     if (isTypeVar(r)) return null;
-    return r as FieldType;
+    /* 结构里可能还有未绑定变量（array<?1>）—— 保留，等后续解 */
+    return r;
   }
 
   /* ── 字段登记 ── */
 
-  get(field: string): FieldType | undefined {
+  get(field: string): DerivedType | undefined {
     return this.fields.get(field);
   }
 
-  all(): ReadonlyMap<string, FieldType> {
+  /**
+   * 全部字段的**推导期**类型（可能含未绑定变量，如 `array<?1>`）。
+   *
+   * 检查过程中必须能看到 `array<?1>`（否则 `b = []; output.tags = b`
+   * 就无法把 `?1` 反推成 str）。最终快照请用 `finalizeAll()` 收窄。
+   */
+  all(): ReadonlyMap<string, DerivedType> {
     return this.fields;
+  }
+
+  /** 收窄成纯 `FieldType` 的最终快照（含未绑定变量的字段被剔除）。 */
+  finalizeAll(): ReadonlyMap<string, FieldType> {
+    const out = new Map<string, FieldType>();
+    for (const [k, v] of this.fields) {
+      const n = narrowDerived(v);
+      if (n) out.set(k, n);
+    }
+    return out;
   }
 
   /**
@@ -600,7 +615,7 @@ export class TypeEnv {
             : this.buildPath(rest, value)
           : this.mergeAtPath(cur, tail, value);
       if (!next) return null;
-      return { ...root, fields: { ...root.fields, [head!]: next as FieldType } };
+      return { ...root, fields: { ...root.fields, [head!]: next } };
     }
 
     /* 走到了标量上还有个 `.xxx` —— 非法子路径 */
@@ -611,7 +626,7 @@ export class TypeEnv {
   private buildPath(segs: readonly string[], value: InferredType): InferredType {
     if (segs.length === 0) return value;
     const [head, ...rest] = segs;
-    return { kind: "object", fields: { [head!]: this.buildPath(rest, value) as FieldType } };
+    return { kind: "object", fields: { [head!]: this.buildPath(rest, value) } };
   }
 
   /** 直接写入（用于契约 / 函数注册表这类**权威来源**，它们不该冲突）。 */
@@ -693,11 +708,11 @@ export class TypeEnv {
   /** 解析一个（可能带点路径 / 下标）的字段路径。 */
   typeAt(field: string): FieldType | null {
     const direct = this.fields.get(field);
-    if (direct) return direct;
+    if (direct) return narrowDerived(direct);
     const ref = resolveFieldRef(field, (k) => this.fields.has(k));
     const root = this.fields.get(ref.key);
     if (!root) return null;
-    return typeAtPathTolerant(root, ref.rest.join("."));
+    return narrowDerived(derivedAtPath(root, ref.rest.join(".")) ?? root);
   }
 }
 

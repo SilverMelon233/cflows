@@ -19,8 +19,8 @@
  * 因为模板里的错误由 `checkTemplate` 统一报。
  */
 
-import type { FieldType } from "@silvermelon233/cflows-schema";
-import { fieldKindName, sameShape, typeAtPath, getBuiltinFn, isDynamicRet } from "@silvermelon233/cflows-schema";
+import type { FieldType, DerivedType } from "@silvermelon233/cflows-schema";
+import { fieldKindName, sameShape, typeAtPath, derivedAtPath, narrowDerived, getBuiltinFn, isDynamicRet } from "@silvermelon233/cflows-schema";
 import { toField } from "@silvermelon233/cflows-engine";
 import { getFunction } from "@silvermelon233/cflows-engine";
 import { isBoolExpr, type CondExpr, type Expr, type Pos } from "./ast.js";
@@ -31,7 +31,7 @@ export type ExprTypeReporter = (pos: Pos, message: string, hint?: string) => voi
 /** 递归推导 `.flow` 表达式 AST 的类型。 */
 export function typeOfAst(
   e: Expr | CondExpr,
-  typeOfField: (path: string) => FieldType | null,
+  typeOfField: (path: string) => DerivedType | null,
   helperRet: (name: string) => FieldType | null,
   env: Readonly<Record<string, { readonly name: string; readonly raw?: unknown }>>,
   aliases: ReadonlyMap<string, FieldType>,
@@ -44,7 +44,7 @@ export function typeOfAst(
    * `array<int>`）；模板检查没有 TypeEnv，就不传 —— 退化成 `sameShape`，
    * 对模板里几乎不会出现的「空数组参与拼接」够用。
    */
-  unify?: (a: FieldType, b: FieldType) => { ok: true; type: FieldType } | { ok: false; reason: string },
+  unify?: (a: DerivedType, b: DerivedType) => { ok: true; type: DerivedType } | { ok: false; reason: string },
   /**
    * 建一个新的**类型变量**（空数组 / 空对象的元素类型待定）。
    *
@@ -53,8 +53,8 @@ export function typeOfAst(
    *
    * 不传时退化成 null（模板检查没有 TypeEnv）。
    */
-  newVar?: (key: string, origin: string) => FieldType,
-): FieldType | null {
+  newVar?: (key: string, origin: string) => DerivedType,
+): DerivedType | null {
   /*
    * `bool` 既是值也是条件，类型都是 bool。
    *
@@ -116,7 +116,7 @@ export function typeOfAst(
        * 而是一个**没有任何字段**的对象，取任何键都会报错。
        * 与另一分支合并时由 `unify` 补全字段集。
        */
-      const fields: Record<string, FieldType> = {};
+      const fields: Record<string, DerivedType> = {};
       for (const f of e.fields) {
         const t = typeOfAst(f.value, typeOfField, helperRet, env, aliases, report, unify, newVar);
         if (t) {
@@ -138,8 +138,9 @@ export function typeOfAst(
        */
       const t = typeOfAst(e.target, typeOfField, helperRet, env, aliases, report, unify, newVar);
       if (!t) return null;
-      const inner = typeAtPath(t, e.field);
-      return inner ? { ...inner, nullish: true } : null;
+      const inner = derivedAtPath(t, e.field);
+      if (!inner) return null;
+      return inner.kind === "typevar" ? inner : { ...inner, nullish: true };
     }
 
     case "index": {
@@ -167,7 +168,8 @@ export function typeOfAst(
       if (idx && idx.kind !== "int" && idx.kind !== "float") {
         report(e.pos, `数组下标必须是数值`, `实际是 ${fieldKindName(idx)}`);
       }
-      return { ...t.items, nullish: true };
+      const items = t.items;
+      return items.kind === "typevar" ? items : { ...items, nullish: true };
     }
 
     case "slice": {
@@ -284,8 +286,8 @@ export function typeOfAst(
        */
       const l = typeOfAst(e.left, typeOfField, helperRet, env, aliases, report, unify, newVar);
       const r = typeOfAst(e.right, typeOfField, helperRet, env, aliases, report, unify, newVar);
-      const numeric = (t: FieldType | null): boolean =>
-        !!t && (t.kind === "int" || t.kind === "float");
+      const numeric = (t: DerivedType | null): boolean =>
+        !!t && t.kind !== "typevar" && (t.kind === "int" || t.kind === "float");
 
       if (!numeric(l) && e.left.kind !== "number") {
         report(e.pos, `算术运算的左侧必须是数值`, `实际是 ${l ? fieldKindName(l) : "未知"}`);
@@ -326,7 +328,9 @@ export function typeOfAst(
           .sort((x, y) => Number(x.name) - Number(y.name))
           .map((a) => typeOfAst(a.value, typeOfField, helperRet, env, aliases, report, unify));
         if (args.some((t) => t === null)) return null;
-        return ret(args as FieldType[]);
+        const narrowed = args.map((t) => (t ? narrowDerived(t) : null));
+        if (narrowed.some((t) => t === null)) return null;
+        return ret(narrowed as FieldType[]);
       }
 
       if (e.project !== undefined) {

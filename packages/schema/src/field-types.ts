@@ -19,10 +19,8 @@
  */
 
 import type { FieldType } from "./field-type.js";
-import { normalizeIndexPath, typeAtPathTolerant } from "./field-path.js";
+import { normalizeIndexPath, derivedAtPath } from "./field-path.js";
 
-/** 本文件内部用短名（re-export 见文件末尾）。 */
-const typeAtPath = typeAtPathTolerant;
 
 /**
  * 按点路径下钻取类型 —— 实现已下移到 `field-path.ts`（避免与 type-env 循环依赖），
@@ -54,7 +52,15 @@ export interface FlowContract {
 export function resolveInTable(
   types: ReadonlyMap<string, FieldType>,
   rawField: string,
-): FieldType | null {
+): FieldType | null;
+export function resolveInTable(
+  types: ReadonlyMap<string, import("./field-type.js").DerivedType>,
+  rawField: string,
+): import("./field-type.js").DerivedType | null;
+export function resolveInTable(
+  types: ReadonlyMap<string, FieldType | import("./field-type.js").DerivedType>,
+  rawField: string,
+): FieldType | import("./field-type.js").DerivedType | null {
   /*
    * `facts[0].title` → `facts.0.title`。
    *
@@ -73,7 +79,7 @@ export function resolveInTable(
     const prefix = parts.slice(0, i).join(".");
     const root = types.get(prefix);
     if (!root) continue;
-    return typeAtPath(root, parts.slice(i).join("."));
+    return derivedAtPath(root, parts.slice(i).join("."));
   }
   return null;
 }
@@ -87,8 +93,8 @@ export function resolveInTable(
  * 只忽略最外层的 nullish —— 内部字段的可空性是真实结构差异。
  */
 export function sameShape(
-  a: FieldType,
-  b: FieldType,
+  a: FieldType | import("./field-type.js").DerivedType,
+  b: FieldType | import("./field-type.js").DerivedType,
   /**
    * 是否忽略**本层**的 nullish。
    *
@@ -103,7 +109,9 @@ export function sameShape(
   ignoreNullishHere = true,
 ): boolean {
   if (a.kind !== b.kind) return false;
-  if (!ignoreNullishHere && (a.nullish === true) !== (b.nullish === true)) return false;
+  /* 类型变量：同一 id 视为同形；否则不同（等价于「尚未确定」） */
+  if (a.kind === "typevar") return b.kind === "typevar" && a.id === b.id;
+  if (!ignoreNullishHere && (a.nullish === true) !== ((b as { nullish?: boolean }).nullish === true)) return false;
   switch (a.kind) {
     case "str":
     case "int":
@@ -186,8 +194,9 @@ function canonicalize(t: FieldType): unknown {
   }
 }
 
-/** 类型的可读名（`str` / `array<str>` / `{a,b}` …）。 */
-export function fieldKindName(t: FieldType): string {
+/** 类型的可读名（`str` / `array<str>` / `{a,b}` …）。接受推导期类型（含类型变量）。 */
+export function fieldKindName(t: FieldType | import("./field-type.js").DerivedType): string {
+  if (t.kind === "typevar") return `?${t.id}`;
   switch (t.kind) {
     case "str":
       return "str";

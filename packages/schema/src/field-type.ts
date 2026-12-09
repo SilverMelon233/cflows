@@ -32,6 +32,91 @@ export type FieldType =
       description?: string;
     };
 
+/**
+ * 类型变量：一个「还不知道是什么」的槽。
+ *
+ * **只存在于推导过程中**，绝不进入最终类型表（`FieldType`）。推导结束时
+ * 仍未绑定的变量会被报成「类型无法确定」。
+ */
+export interface TypeVar {
+  readonly kind: "typevar";
+  /** 变量 id，报错信息里显示成 `?n`。 */
+  readonly id: number;
+  /** 这个变量代表「某个 array 的元素类型」/「某个 object 的字段类型」等。 */
+  readonly origin: string;
+}
+
+/**
+ * **推导期类型**：`FieldType` 的递归版本，容器里可以装 `TypeVar`。
+ *
+ * ## 为什么要与 FieldType 分开
+ *
+ * 推导过程中，「空数组的元素类型」是一个待解变量：
+ *
+ *     x = [];          →  x : array<?1>
+ *     y = x ++ [1];    →  要求 ?1 与 int 合一 → ?1 := int
+ *
+ * 所以 `array.items` / `object.fields` 里**临时**会装着 `TypeVar`。
+ * 但存库/契约用的 `FieldType` 不该有 `typevar` 这个 kind —— 它是**最终**
+ * 类型。若强行让 `FieldType` 容器接受 `TypeVar`，整个存储层（很多地方
+ * 只认 FieldType）都会被污染出几十处类型错误。
+ *
+ * 所以单独定义 `DerivedType`：只在推导期（type-env / expr-type）使用，
+ * 推导结束时 `TypeEnv.finalize` 把它收成 `FieldType | null`
+ * （顶层变量 → null；结构里的变量若已绑定则递归收成具体类型）。
+ */
+export type DerivedType =
+  | { kind: "str"; nullish?: boolean; description?: string }
+  | { kind: "int"; nullish?: boolean; description?: string }
+  | { kind: "float"; nullish?: boolean; description?: string }
+  | { kind: "bool"; nullish?: boolean; description?: string }
+  | { kind: "enum"; values: readonly string[]; nullish?: boolean; description?: string }
+  | { kind: "array"; items: DerivedType; nullish?: boolean; description?: string }
+  | {
+      kind: "object";
+      fields: Record<string, DerivedType>;
+      nullish?: boolean;
+      description?: string;
+    }
+  | TypeVar
+  | FieldType;
+
+/**
+ * 把推导期类型**收窄**成最终 `FieldType`（无类型环境时用）。
+ *
+ * 语义：结构里只要还残留类型变量就返回 null（「类型未确定」）；否则**逐层
+ * 重建**一个纯 `FieldType`。全程无 `as`——靠显式重建证明结构合法。
+ *
+ * 有 `TypeEnv` 时应优先用 `env.finalize()`（它会先解绑定再收窄）。
+ */
+export function narrowDerived(t: DerivedType): FieldType | null {
+  switch (t.kind) {
+    case "typevar":
+      return null;
+    case "str":
+    case "int":
+    case "float":
+    case "bool":
+      return { kind: t.kind, ...(t.nullish !== undefined ? { nullish: t.nullish } : {}), ...(t.description !== undefined ? { description: t.description } : {}) };
+    case "enum":
+      return { kind: "enum", values: t.values, ...(t.nullish !== undefined ? { nullish: t.nullish } : {}), ...(t.description !== undefined ? { description: t.description } : {}) };
+    case "array": {
+      const items = narrowDerived(t.items);
+      if (!items) return null;
+      return { kind: "array", items, ...(t.nullish !== undefined ? { nullish: t.nullish } : {}), ...(t.description !== undefined ? { description: t.description } : {}) };
+    }
+    case "object": {
+      const fields: Record<string, FieldType> = {};
+      for (const [k, v] of Object.entries(t.fields)) {
+        const f = narrowDerived(v);
+        if (!f) return null;
+        fields[k] = f;
+      }
+      return { kind: "object", fields, ...(t.nullish !== undefined ? { nullish: t.nullish } : {}), ...(t.description !== undefined ? { description: t.description } : {}) };
+    }
+  }
+}
+
 const Base = {
   nullish: z.boolean().optional(),
   description: z.string().optional(),

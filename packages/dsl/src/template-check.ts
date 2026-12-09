@@ -45,6 +45,7 @@ import {
   ignoreNullishField,
   sameShape,
   typeAtPath,
+  narrowDerived,
 } from "@silvermelon233/cflows-schema";
 import type { Pos } from "./ast.js";
 import { parseTemplate } from "./template-ast.js";
@@ -386,7 +387,7 @@ function exprType(
     return ht ? fromZod(ht.returns) : null;
   };
 
-  return typeOfAst(
+  const t = typeOfAst(
     e,
     typeOfField,
     helperRet,
@@ -403,6 +404,7 @@ function exprType(
       exprIssues.push({ pos, message, ...(hint ? { hint } : {}) });
     },
   );
+  return t ? narrowDerived(t) : null;
 }
 
 /**

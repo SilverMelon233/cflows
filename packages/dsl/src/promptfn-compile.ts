@@ -35,7 +35,7 @@ import { helperTypeOf } from "@silvermelon233/cflows-helpers";
 import { checkTemplateBody } from "./template-check.js";
 import { typeOfAst } from "./expr-type.js";
 import { templateHelperCalls } from "./template-refs.js";
-import { fromJsonSchema } from "@silvermelon233/cflows-schema";
+import { fromJsonSchema, narrowDerived } from "@silvermelon233/cflows-schema";
 import { z as zod } from "zod";
 import type { CheckError } from "./checker.js";
 import type { CondExpr, Expr, Pos, PromptFnStmt } from "./ast.js";
@@ -361,7 +361,8 @@ function exprTypeInLocals(
       })
       .unwrapOr(null);
   };
-  return typeOfAst(e, typeOfField, helperRet, {}, new Map());
+  const t = typeOfAst(e, typeOfField, helperRet, {}, new Map());
+  return t ? narrowDerived(t) : null;
 }
 
 /** 从表达式 AST 收集被调用的 fn 名（递归所有子节点）。 */
