@@ -40,13 +40,6 @@ export {
   type MacroInfo,
   type TypeText,
 } from "./prompt-segments.js";
-export {
-  parseMacros,
-  emitMacros,
-  type MacroDef,
-  type MacrosParseError,
-  type MacrosParseResult,
-} from "./macros.js";
 export { checkFlow, checkPromptFns, type CheckResult, type CheckError } from "./checker.js";
 export { compilePromptFns, type PromptFnCompileResult, type PromptFnsCompileResult } from "./promptfn-compile.js";
 export { lowerFlow, type LowerResult, type LowerError, type LowerOptions } from "./lower.js";

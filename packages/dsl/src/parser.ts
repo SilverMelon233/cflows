@@ -1316,9 +1316,9 @@ export function parseFlow(source: string): {
         return {
           ...e,
           message:
-            `prompt_macro 不能写在 .flow 里 —— 宏有独立的文件格式。\n` +
-            `  把宏定义移到 <flow名>.prompt-macros 文件（语法不变，去掉 prompt_macro 关键字）：\n` +
-            `    factLines(facts) '''...'''`,
+            `prompt_macro 已废弃 —— 改用 .promptfn 文件里的 promptfn 定义（带类型）。\n` +
+            `  在 <flow名>.promptfn 里写：\n` +
+            `    promptfn factLines(facts: input.facts) -> str: '''...'''`,
         };
       }
       return e;
@@ -1330,7 +1330,7 @@ export function parseFlow(source: string): {
           line: ln,
           column: 1,
           message:
-            `prompt_macro 不能写在 .flow 里 —— 把宏定义移到 <flow名>.prompt-macros 文件。`,
+            `prompt_macro 已废弃 —— 把函数定义移到 <flow名>.promptfn 文件（带类型）。`,
         });
       }
     }

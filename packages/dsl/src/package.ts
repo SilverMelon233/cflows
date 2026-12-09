@@ -40,7 +40,7 @@
  */
 
 import { expandUse, type ExpandError, type ExpandResult, type FileReader } from "./preprocess.js";
-import { parseMacros, type MacroDef, type MacrosParseError } from "./macros.js";
+import type { MacroDef } from "./template-render.js";
 import { parsePromptFns } from "./parser.js";
 import type { PromptFnStmt } from "./ast.js";
 import { findInlineText } from "./inline-text.js";
@@ -256,10 +256,6 @@ export function assemblePackage(pkg: FlowPackage): AssembleResult {
   }
 
   return { source: expanded.source, origins: expanded.origins, macros, promptFns, errors };
-}
-
-function toAssembleError(e: MacrosParseError): { line: number; message: string } {
-  return { line: e.line, message: e.message };
 }
 
 /* `ExpandError` 目前只用于类型对齐，避免「解构了却没用」的告警 */
