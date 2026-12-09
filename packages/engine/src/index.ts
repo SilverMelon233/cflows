@@ -48,7 +48,6 @@ export {
   proveMutualExclusion,
   proveExhaustive,
 } from "./coverage.js";
-export * from "./expr.js";
 export * from "./fn-registry.js";
 export {
   defineFunction as defineTypedFunction,
