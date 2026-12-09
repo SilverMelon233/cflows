@@ -565,7 +565,6 @@ export function literalsIn(c: Cond): Literal[] {
   if ("any" in c) return c.any.flatMap(literalsIn);
   if ("not" in c) return literalsIn(c.not);
 
-  const op = OPS[c.op];
   const operand = operandOf(c as never);
   const list = Array.isArray(operand) ? operand : [operand];
 

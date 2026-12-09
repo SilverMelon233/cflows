@@ -7,7 +7,6 @@ import { toZod, toZodPlain, fromJsonSchema, type FieldType } from "@silvermelon2
 import type { StoredFlow, StoredNode } from "./store.js";
 import { getFunction } from "./functions.js";
 import { expandBlocks } from "@silvermelon233/cflows-schema";
-import { lookupFunction } from "./fn-lookup.js";
 import {
   resolveInTable,
   UNRESOLVED,
@@ -16,7 +15,7 @@ import {
   fieldKindName,
 } from "@silvermelon233/cflows-schema";
 import { fieldsIn, type Cond } from "@silvermelon233/cflows-schema";
-import { fatalFailure, type NodeFailure } from "./compile.js";
+import { type NodeFailure } from "./compile.js";
 
 /**
  * zod schema → FieldType。
@@ -666,7 +665,7 @@ function materializeNode(
         const src = done.find((x) => x.id === id);
         return src ? Object.keys(src.outputs) : [];
       };
-      const { flat, errors, blocks } = expandBlocks(n.from, nodeIds, producedOf);
+      const { flat, errors } = expandBlocks(n.from, nodeIds, producedOf);
       for (const e of errors) issues.push(`节点 ${n.id}：${e}`);
       if (errors.length > 0) return null;
 
@@ -1009,16 +1008,6 @@ function longestKnownPrefix(
   return segs[0]!;
 }
 
-/**
- * 默认函数解析器：查全局注册表。
- *
- * 放在文件末尾是为了避免循环依赖（`fn-registry` → `compile` → `materialize`）。
- * 动态 import 也不行（那是异步的），所以直接静态 import —— 实际的循环在
- * ESM 下由「用到时才求值」兜住。
- */
-function defaultResolveFunction(name: string): { readonly outputs: Readonly<Record<string, unknown>> } | undefined {
-  return lookupFunction(name);
-}
 
 /**
  * 递归找出表达式 AST 里引用的字段路径。

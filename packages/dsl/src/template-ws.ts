@@ -37,7 +37,7 @@
  * 这两条同时满足才算 standalone。
  */
 
-import type { TplNode, TplIf, TplFor } from "./template-ast.js";
+import type { TplNode } from "./template-ast.js";
 
 /** 文本节点是否「以换行结尾」（即标签在行首）。 */
 function endsWithNewline(s: string): boolean {

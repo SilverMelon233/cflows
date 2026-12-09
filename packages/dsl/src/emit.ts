@@ -33,15 +33,12 @@
 import { err, ok, type Result } from "neverthrow";
 import type { Cond, FieldType, InvariantError } from "@silvermelon233/cflows-schema";
 import type {
-  AssignStmt,
   CondExpr,
   Expr,
-  FailStmt,
   FlowFile,
   IfStmt,
   Pos,
   Stmt,
-  PromptFnStmt,
 } from "./ast.js";
 
 /* ══════════════ 配置 ══════════════ */
@@ -380,15 +377,6 @@ function stmt(s: Stmt, depth: number, ctx: EmitCtx): string[] {
   }
 }
 
-/** `promptfn name(params) -> ret: body` */
-function promptFnStmt(s: PromptFnStmt, depth: number, ctx: EmitCtx, pad: string): string[] {
-  const params = s.params.map((p) => `${p.name}: ${p.bind}`).join(", ");
-  const ret = s.returnBind ? ` -> ${s.returnBind}` : "";
-  if (s.body.kind === "template") {
-    return [`${pad}promptfn ${s.name}(${params})${ret}:`, `${pad}  '''${s.body.body}'''`];
-  }
-  return [`${pad}promptfn ${s.name}(${params})${ret}: ${expr(s.body.value, 0, ctx)}`];
-}
 
 /**
  * `if cond: stmt` —— 单行输出。

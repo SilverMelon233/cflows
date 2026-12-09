@@ -44,6 +44,9 @@ jobs:
             echo "::endgroup::"
           done
 
+      - name: Lint
+        run: npm run lint
+
       - name: Test
         run: npx tsx --test packages/*/test/*.test.ts integration/*.test.ts
 

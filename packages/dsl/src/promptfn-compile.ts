@@ -25,17 +25,15 @@
 
 import type { FieldType } from "@silvermelon233/cflows-schema";
 import {
-  TypeEnv,
   resolveInTable,
   sameShape,
   ignoreNullishField,
   fieldKindName,
   ownerOf,
 } from "@silvermelon233/cflows-schema";
-import { helperTypeOf, helperTypesAll } from "@silvermelon233/cflows-helpers";
+import { helperTypeOf } from "@silvermelon233/cflows-helpers";
 import { checkTemplateBody } from "./template-check.js";
 import { typeOfAst } from "./expr-type.js";
-import { parseExprCode } from "./parser.js";
 import { templateHelperCalls } from "./template-refs.js";
 import { fromJsonSchema } from "@silvermelon233/cflows-schema";
 import { z as zod } from "zod";

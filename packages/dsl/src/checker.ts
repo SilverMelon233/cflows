@@ -37,8 +37,7 @@
 import { err, ok, type Result } from "neverthrow";
 import { recoverable, type Failure } from "./failure.js";
 import type { FieldType } from "@silvermelon233/cflows-schema";
-import { helperTypeOf, helperTypesAll } from "@silvermelon233/cflows-helpers";
-import { parseTemplate } from "./template-ast.js";
+import { helperTypeOf } from "@silvermelon233/cflows-helpers";
 import { checkTemplateBody } from "./template-check.js";
 import { checkCondExpr } from "./cond-semantics.js";
 import { ownerOf, ownerLabel } from "@silvermelon233/cflows-schema";
@@ -47,23 +46,21 @@ import { parseExprCode } from "./parser.js";
 import { templateHelperCalls } from "./template-refs.js";
 import { z as zod } from "zod";
 import { typeAtPath, resolveInTable, sameShape, fieldKindName, ignoreNullishField } from "@silvermelon233/cflows-schema";
-import { TypeEnv, getBuiltinFn, isBuiltinFn, isDynamicRet } from "@silvermelon233/cflows-schema";
+import { TypeEnv, getBuiltinFn, isDynamicRet } from "@silvermelon233/cflows-schema";
 import { toField } from "@silvermelon233/cflows-engine";
 import { unencodableIn } from "./cond-encodable.js";
 import { fromJsonSchema } from "@silvermelon233/cflows-schema";
 import { getFunction } from "@silvermelon233/cflows-engine";
 import type { FlowContract } from "@silvermelon233/cflows-schema";
-import { isBoolExpr, isLiteralExpr, literalValueOf, nonNullOf } from "./ast.js";
+import { isBoolExpr } from "./ast.js";
 import { collectWorkers, LLM_SLOT_ARGS, describeExpr } from "./checker-helpers.js";
 
 import type {
   AssignStmt,
   CondExpr,
   Expr,
-  FieldRef,
   FailStmt,
   FlowFile,
-  IfStmt,
   Pos,
   Stmt,
   TypeExpr,
@@ -88,25 +85,6 @@ export interface CheckResult {
   /** 字段 → 产出它的语句（用于错误定位与 lower 时派生根字段）。 */
   readonly producedBy: ReadonlyMap<string, Pos>;
   readonly errors: readonly CheckError[];
-}
-
-/** 标量类型（能参与相等比较）。 */
-function isScalar(t: FieldType): boolean {
-  return (
-    t.kind === "str" ||
-    t.kind === "int" ||
-    t.kind === "float" ||
-    t.kind === "bool" ||
-    t.kind === "enum"
-  );
-}
-
-/** 有序比较算子 —— 要求操作数非 null 且是数值。 */
-function isOrderingExpr(c: CondExpr): boolean {
-  return (
-    c.kind === "compare" &&
-    (c.op === "gt" || c.op === "gte" || c.op === "lt" || c.op === "lte")
-  );
 }
 
 /* ══════════════ 检查器 ══════════════ */
@@ -1663,12 +1641,6 @@ class Checker {
   }
 
 
-}
-
-/** 判断表达式的 AST 节点是否是条件（`a > 0` 赋值给 bool 字段）。 */
-function lastSeg(p: string): string {
-  const parts = p.split(".");
-  return parts[parts.length - 1] ?? p;
 }
 
 /** 对外入口。 */

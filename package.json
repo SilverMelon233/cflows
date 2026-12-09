@@ -2,7 +2,7 @@
   "name": "cflows",
   "version": "0.1.0",
   "private": true,
-  "description": "A DSL-based flow engine \u2014 schema, compiler, runtime, template language and traces",
+  "description": "A DSL-based flow engine — schema, compiler, runtime, template language and traces",
   "workspaces": [
     "packages/*"
   ],
@@ -14,11 +14,15 @@
     "build": "npm run build --workspaces --if-present",
     "check": "npm run check --workspaces --if-present",
     "test": "tsx --test packages/*/test/*.test.ts",
-    "test:all": "tsx --test packages/*/test/*.test.ts integration/*.test.ts"
+    "test:all": "tsx --test packages/*/test/*.test.ts integration/*.test.ts",
+    "lint": "eslint packages/*/src packages/*/test integration"
   },
   "devDependencies": {
+    "@eslint/js": "^9.39.5",
+    "eslint": "^9.39.5",
     "tsx": "^4.19.2",
-    "typescript": "^6.0.3"
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.75.0"
   },
   "type": "module"
 }

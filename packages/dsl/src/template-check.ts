@@ -40,7 +40,6 @@ import { z } from "zod";
 import type { FieldType } from "@silvermelon233/cflows-schema";
 import {
   fromJsonSchema,
-  BUILTIN_FN_NAMES,
   fieldKindName,
   getBuiltinFn,
   ignoreNullishField,
@@ -49,13 +48,13 @@ import {
 } from "@silvermelon233/cflows-schema";
 import type { Pos } from "./ast.js";
 import { parseTemplate } from "./template-ast.js";
-import { checkTemplate, type TemplateIssue } from "./template-render.js";
+import { checkTemplate } from "./template-render.js";
 import { parseExprCode } from "./parser.js";
 import { checkCondExpr } from "./cond-semantics.js";
 import { helperTypeOf, helperTypesAll } from "@silvermelon233/cflows-helpers";
 import { templateHelperCalls } from "./template-refs.js";
 import { typeOfAst, nameToFieldType } from "./expr-type.js";
-import { isBoolExpr, type Expr } from "./ast.js";
+import { type Expr } from "./ast.js";
 
 
 /** 一条模板问题（带源码位置）。 */
@@ -437,13 +436,6 @@ function templateCondIssues(
    *   裸非 bool 字段 → 报「必须是 bool」
    *   `a + b`        → 报「必须是 bool」
    */
-
-  const resolve = (path: string): FieldType | null => {
-    const seg = path.split(".")[0]!;
-    const alias = aliases.get(seg);
-    if (alias) return typeAtPath(alias, path.split(".").slice(1).join("."));
-    return ctx.fieldType(path);
-  };
 
   /*
    * 类型诊断与语义诊断都要收集 —— 两者都是「条件的问题」，

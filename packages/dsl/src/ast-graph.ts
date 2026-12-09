@@ -499,7 +499,6 @@ export function astToGraph(
          * 图上照样看得出它调了什么。
          */
         const kind = "assign";
-        const isOutputAssign = s.targets.some((t) => t.path.startsWith("output."));
 
         const targetText = label;
         const targetIsOutput = s.targets.some((t) => t.path.startsWith("output."));
@@ -631,7 +630,6 @@ export function astToGraph(
     }
   }
 
-  const inputFields: { key: string }[] = [];
 
   /* ── 数据依赖边 ──
    *

@@ -176,14 +176,6 @@ export function parseTemplate(
     }
   };
 
-  /** 摘掉 buf 结尾的「缩进」（保留它之前的换行）。 */
-  const trimTrailingIndent = (): void => {
-    buf = buf.replace(/[ \t]*$/, "");
-  };
-
-  /** buf 结尾是否在行边界（空 或 以 \n 结尾）。 */
-  const atLineStart = (): boolean => buf.length === 0 || buf.endsWith("\n");
-
   let i = 0;
   while (i < src.length) {
     /* 转义：`\$` 输出字面 `$` */

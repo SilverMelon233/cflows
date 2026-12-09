@@ -22,7 +22,7 @@
 
 import { EmbeddedActionsParser } from "chevrotain";
 import { err, ok, type Result } from "neverthrow";
-import { fatal, type Failure, type Diagnostic } from "./failure.js";
+import { fatal, type Failure } from "./failure.js";
 
 import { allTokens, isKw, isPunct } from "./lexer.js";
 import type {

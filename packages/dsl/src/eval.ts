@@ -28,10 +28,10 @@
  * 于是「编译期 when」「运行期 when」「模板里的 if」三处不可能不一致。
  */
 
-import { evalCondition, getBuiltinFn, type Cond, type Literal } from "@silvermelon233/cflows-schema";
+import { getBuiltinFn } from "@silvermelon233/cflows-schema";
 import { helperMap } from "@silvermelon233/cflows-helpers";
 import { parseExprCode } from "./parser.js";
-import { isBoolExpr, isLiteralExpr, literalValueOf, type CondExpr, type Expr } from "./ast.js";
+import { isBoolExpr, type CondExpr, type Expr } from "./ast.js";
 
 /* ══════════════ 作用域 ══════════════ */
 

@@ -18,7 +18,7 @@ import { test } from "node:test";
 import { parseFlow, checkFlow, lowerFlow } from "../packages/dsl/test/_helpers.ts";
 import assert from "node:assert/strict";
 
-import { templateFieldRefs, templateLocalNames, templateHelperCalls } from "../packages/dsl/src/template-refs.ts";
+import { templateFieldRefs, templateLocalNames } from "../packages/dsl/src/template-refs.ts";
 import { renderTemplateSource } from "../packages/dsl/src/template-render.ts";
 import { storedToDeclared } from "../packages/engine/src/to-declared.ts";
 import { runDeclaredFlow } from "../packages/engine/src/define.ts";

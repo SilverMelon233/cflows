@@ -41,7 +41,7 @@
  */
 
 import type { FieldType } from "./field-type.js";
-import { sameShape, ignoreNullishField, fieldKindName } from "./field-types.js";
+import { fieldKindName } from "./field-types.js";
 import { resolveFieldRef, typeAtPathTolerant } from "./field-path.js";
 
 /* ══════════════ 类型变量 ══════════════ */

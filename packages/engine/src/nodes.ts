@@ -655,7 +655,3 @@ function runAssign(
 
   return ok(out);
 }
-
-function firstKey(m: Record<string, unknown>): string {
-  return Object.keys(m)[0] ?? "";
-}

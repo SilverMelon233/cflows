@@ -9,16 +9,12 @@
  * 改这里的断言等于改「什么算合法策略」，务必同步更新 flows/*.yaml 的注释。
  */
 
-import { NodeKind } from "@silvermelon233/cflows-schema";
 import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 import { safeJsonSchema } from "@silvermelon233/cflows-schema";
-import { fromJsonSchema, toZod, type FieldType } from "@silvermelon233/cflows-schema";
-import { resolveFieldRef } from "@silvermelon233/cflows-schema";
+import { fromJsonSchema, type FieldType } from "@silvermelon233/cflows-schema";
 import {
-  typeAtPath,
   UNRESOLVED,
-  sameShape,
   ignoreNullishField,
   canonicalField,
   fieldKindName,
@@ -29,7 +25,6 @@ import { checkCond } from "@silvermelon233/cflows-schema";
 import { buildDeps, findCycle, resolvePath, nearest } from "./compile-graph.js";
 export { resolvePath };
 import {
-  opDef,
   otherFieldOf,
   otherNonNullOf,
   leftFieldOf,

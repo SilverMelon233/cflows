@@ -31,7 +31,7 @@
  * 的源码未必是作者想要的写法。
  */
 
-import type { CondExpr, Expr, FieldRef, FlowFile, IfStmt, Stmt, TemplateExpr } from "./ast.js";
+import type { CondExpr, Expr, FlowFile, IfStmt, Stmt } from "./ast.js";
 import { emitFlow } from "./emit.js";
 import { parseExprCode, parseFlow } from "./parser.js";
 import type { EmitOptions } from "./emit.js";
@@ -258,11 +258,6 @@ function rewrite(
 
 /* ══════════════ 各操作 ══════════════ */
 
-function isTemplate(e: Expr | CondExpr): e is TemplateExpr {
-  return e.kind === "template";
-}
-
-/** 改 prompt 正文。 */
 /** 改 llm 调用的 profile。 */
 function setLlmProfile(
   file: FlowFile,

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { FieldTypeSchema, type FieldType } from "./field-type.js";
+import { FieldTypeSchema } from "./field-type.js";
 import { CondSchema } from "./cond.js";
 
 /**
@@ -100,7 +100,7 @@ const BaseNode = {
  * 只剩一处必须手写：
  *   - llm 的输出 —— object 模式的字段结构就是模型看到的工具定义
  */
-import { NodeKind, NodeKindSchema } from "./node-kind.js";
+import { NodeKind } from "./node-kind.js";
 export { NodeKind, NodeKindSchema, type NodeKind as NodeKindType } from "./node-kind.js";
 
 /** 单个 kind 的字面量 schema（给 discriminatedUnion 用）。 */

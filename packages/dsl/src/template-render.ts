@@ -34,9 +34,6 @@ import type { Pos } from "./ast.js";
 import {
   parseTemplate,
   type TplNode,
-  type TplInterp,
-  type TplIf,
-  type TplFor,
 } from "./template-ast.js";
 import { evalCode } from "./eval.js";
 

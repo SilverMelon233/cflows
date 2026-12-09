@@ -35,7 +35,6 @@ import {
   flipOp,
   combine,
   argField,
-  argString,
   llmSlots,
   fieldOfExpr,
   literalOf,
@@ -44,9 +43,8 @@ import {
   isTuple,
 } from "./lower-helpers.js";
 import type { StoredFlow, StoredNode } from "@silvermelon233/cflows-schema";
-import { getBuiltinFn, resolveInTable, type Cond } from "@silvermelon233/cflows-schema";
+import { getBuiltinFn, type Cond } from "@silvermelon233/cflows-schema";
 import { getFunction } from "@silvermelon233/cflows-engine";
-import { unencodableIn } from "./cond-encodable.js";
 import { exprToSource } from "./emit.js";
 import { isBoolExpr, isFieldRef, isLiteralExpr, literalValueOf as literalValOf } from "./ast.js";
 
