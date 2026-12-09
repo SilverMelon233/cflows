@@ -1,6 +1,6 @@
 {
   "name": "@silvermelon233/cflows-dsl",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "cflows DSL (.flow): lexer, parser, checker, lowering and template language",
   "license": "MIT",
   "type": "module",
