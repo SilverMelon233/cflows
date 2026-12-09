@@ -78,6 +78,19 @@ function isScalarKind(t: FieldType): boolean {
   );
 }
 
+/**
+ * 标量数组排序的比较器（`sort` 用）。
+ *
+ * 数字按数值、字符串按字典序、布尔按 false<true；其余（类型混杂或 null）
+ * 视为相等（保持稳定）。与 dsl 的 `compareKeys`（按投影键排序）口径一致。
+ */
+function compareScalar(a: unknown, b: unknown): number {
+  if (typeof a === "number" && typeof b === "number") return a - b;
+  if (typeof a === "string" && typeof b === "string") return a < b ? -1 : a > b ? 1 : 0;
+  if (typeof a === "boolean" && typeof b === "boolean") return a === b ? 0 : a ? 1 : -1;
+  return 0;
+}
+
 function kindName(t: FieldType | undefined): string {
   if (!t) return "未知";
   switch (t.kind) {
@@ -440,6 +453,99 @@ export const BUILTIN_FNS: Record<string, BuiltinFn> = {
           ? null
           : `last 只接受数组，实际是 ${kindName(ts[0])}`,
     eval: ([v]) => (Array.isArray(v) && v.length > 0 ? v[v.length - 1] : null),
+  },
+
+  /**
+   * `sort(xs)` —— 标量数组排序（升序）。
+   *
+   * 只支持标量元素（str/int/float/bool）。数字按数值、字符串按字典序。
+   * 与 `sortBy(xs, .field)` 的区别：`sortBy` 作用于 **object 数组**并按
+   * 投影键排序；`sort` 作用于**标量数组**直接排元素自身。
+   *
+   *     tags = sort(filter(input.tags, it != ""))
+   */
+  sort: {
+    name: "sort",
+    ret: (ts) => {
+      const t = ts[0];
+      return t && t.kind === "array" ? t : null;
+    },
+    checkArgs: (ts) => {
+      if (ts.length !== 1) return `sort 需要 1 个参数，实际 ${ts.length} 个`;
+      const t = ts[0]!;
+      if (t.kind !== "array") return `sort 只接受数组，实际是 ${kindName(t)}`;
+      if (!isScalarKind(t.items)) {
+        return `sort 只接受标量数组（str/int/float/bool），元素是 ${kindName(t.items)}；object 数组用 sortBy(xs, .field)`;
+      }
+      return null;
+    },
+    eval: ([v]) => {
+      if (!Array.isArray(v)) return [];
+      /* 数字与字符串分别比较；其余保持原序（稳定，拷贝不原地改） */
+      return [...v].sort(compareScalar);
+    },
+  },
+
+  /**
+   * `unique(xs)` —— 标量数组去重（保留首次出现的顺序）。
+   *
+   * 用 JSON 值做键 —— 对标量（str/int/float/bool）足够精确。
+   */
+  unique: {
+    name: "unique",
+    ret: (ts) => {
+      const t = ts[0];
+      return t && t.kind === "array" ? t : null;
+    },
+    checkArgs: (ts) => {
+      if (ts.length !== 1) return `unique 需要 1 个参数，实际 ${ts.length} 个`;
+      const t = ts[0]!;
+      if (t.kind !== "array") return `unique 只接受数组，实际是 ${kindName(t)}`;
+      if (!isScalarKind(t.items)) {
+        return `unique 只接受标量数组，元素是 ${kindName(t.items)}`;
+      }
+      return null;
+    },
+    eval: ([v]) => {
+      if (!Array.isArray(v)) return [];
+      const seen = new Set<string>();
+      const out: unknown[] = [];
+      for (const x of v) {
+        const k = JSON.stringify(x);
+        if (!seen.has(k)) {
+          seen.add(k);
+          out.push(x);
+        }
+      }
+      return out;
+    },
+  },
+
+  /**
+   * `includes(xs, v)` —— 标量数组是否包含某值。
+   *
+   *     ok = includes(["a", "b"], "a")   # true
+   */
+  includes: {
+    name: "includes",
+    ret: { kind: "bool" },
+    checkArgs: (ts) => {
+      if (ts.length !== 2) return `includes 需要 2 个参数（数组, 值），实际 ${ts.length} 个`;
+      const [arr, v] = ts as [FieldType, FieldType];
+      if (arr.kind !== "array") return `includes 的第一个参数必须是数组，实际是 ${kindName(arr)}`;
+      if (!isScalarKind(arr.items)) {
+        return `includes 只接受标量数组，元素是 ${kindName(arr.items)}`;
+      }
+      /* 值的类型应与元素类型一致（允许 nullish 兼容） */
+      if (v.kind !== arr.items.kind && v.nullish !== true) {
+        return `includes 的第二个参数类型应与元素一致：${kindName(arr.items)} vs ${kindName(v)}`;
+      }
+      return null;
+    },
+    eval: ([arr, v]) => {
+      if (!Array.isArray(arr)) return false;
+      return arr.some((x) => x === v);
+    },
   },
 
   /* ══════════════ 时间 ══════════════ */

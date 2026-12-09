@@ -125,6 +125,34 @@ test("#4: slice 负数下标与省略 end", () => {
   assert.deepEqual(evalExpr("map(slice(cases, 0, -1), .refId)"), ["r1", "r2"]);
 });
 
+/* ══════════════ P2：标量数组 sort / unique / includes ══════════════ */
+
+test("P2: sort 标量数组（升序、不原地改）", () => {
+  assert.deepEqual(evalExpr("sort(input.tags)"), ["", "", "a", "b"]);
+  assert.deepEqual(check("output.text = prompt.p;", '${join(sort(filter(input.tags, it != "")), ",")}'), []);
+});
+
+test("P2: unique 标量数组去重（保首现顺序）", () => {
+  assert.deepEqual(evalExpr("unique(input.tags)"), ["a", "", "b"]);
+  assert.deepEqual(check("output.text = prompt.p;", '${join(unique(input.tags), ",")}'), []);
+});
+
+test("P2: includes 标量数组成员判断", () => {
+  assert.equal(evalExpr('includes(input.tags, "a")'), true);
+  assert.equal(evalExpr('includes(input.tags, "z")'), false);
+  assert.deepEqual(check("output.text = prompt.p;", '${includes(input.tags, "a")}'), []);
+});
+
+test("P2: sort/unique/includes 可组合", () => {
+  assert.equal(evalExpr('join(unique(sort(filter(input.tags, it != ""))), ",")'), "a,b");
+});
+
+test("P2: sort 作用在 object 数组上 → 报错（提示用 sortBy）", () => {
+  const errs = check(CASES_MAIN, '${join(sort(cases), ",")}');
+  assert.ok(errs.some((e) => /sortBy/.test(e)), `应提示用 sortBy，实际：${JSON.stringify(errs)}`);
+});
+
+
 /* ══════════════ 综合：reply 场景四个 helper 的纯 promptfn 化 ══════════════ */
 
 test("综合：reply 的 courseTypes/courseTotal/lastPlanEnd/filterPlans 全部纯表达式可编译", () => {
