@@ -339,8 +339,8 @@ function templateExprType(
   exprIssues?: { pos: Pos; message: string; hint?: string }[],
 ): FieldType | null {
   const parsed = parseExprCode(code);
-  if (!parsed.expr) return null;
-  return exprType(parsed.expr, env, ctx, aliases, exprIssues);
+  if (parsed.isErr()) return null;
+  return exprType(parsed.value, env, ctx, aliases, exprIssues);
 }
 
 /**
@@ -424,7 +424,7 @@ function templateCondIssues(
   aliases: ReadonlyMap<string, FieldType>,
 ): { message: string; hint?: string }[] {
   const parsed = parseExprCode(code);
-  if (!parsed.expr) return [];
+  if (parsed.isErr()) return [];
 
   /*
    * 不在这里预判 bool —— `checkCondExpr` 统一处理（含裸 bool 字段）。
@@ -451,7 +451,7 @@ function templateCondIssues(
    */
   const typeIssues: { pos: Pos; message: string; hint?: string }[] = [];
 
-  const semantic = checkCondExpr(parsed.expr, {
+  const semantic = checkCondExpr(parsed.value, {
     typeOf: (e) => exprType(e, {}, ctx, aliases, typeIssues),
   });
 

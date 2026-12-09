@@ -34,6 +34,8 @@
  * 那等于让赋值偷偷定义类型。
  */
 
+import { err, ok, type Result } from "neverthrow";
+import { recoverable, type Failure } from "./failure.js";
 import type { FieldType } from "@silvermelon233/cflows-schema";
 import { helperTypeOf, helperTypesAll } from "@silvermelon233/cflows-helpers";
 import { parseTemplate } from "./template-ast.js";
@@ -1339,7 +1341,7 @@ class Checker {
     aliases: ReadonlyMap<string, FieldType>,
   ): FieldType | null {
     const parsed = parseExprCode(code);
-    if (!parsed.expr) return null;
+    if (parsed.isErr()) return null;
 
     const typeOfField = (path: string): FieldType | null => {
       /* 局部变量优先 */
@@ -1369,7 +1371,7 @@ class Checker {
         })
         .unwrapOr(null);
 
-    return typeOfAst(parsed.expr, typeOfField, helperRet, env, aliases);
+    return typeOfAst(parsed.value, typeOfField, helperRet, env, aliases);
   }
 
 
@@ -1678,8 +1680,10 @@ export function checkFlow(
   macros?: readonly { readonly name: string; readonly params: readonly string[]; readonly body: string }[],
   /** prompt 函数定义（来自 `<flow名>.promptfn` 独立文件，顺序无关）。 */
   promptFnDefs?: readonly PromptFnStmt[],
-): CheckResult {
-  return new Checker(contract, inputKey, macros, promptFnDefs).check(file);
+): Result<CheckResult, Failure<CheckResult>> {
+  const r = new Checker(contract, inputKey, macros, promptFnDefs).check(file);
+  /* 有错时 **仍返回 partial**（types/producedBy 可用，供「错误不阻断出图」） */
+  return r.errors.length > 0 ? err(recoverable(r.errors, r)) : ok(r);
 }
 
 /**
@@ -1692,7 +1696,8 @@ export function checkFlow(
 export function checkPromptFns(
   promptFnDefs: readonly PromptFnStmt[],
   contract?: FlowContract,
-): CheckResult {
-  return new Checker(contract, "input", [], promptFnDefs).checkPromptFnsOnly();
+): Result<CheckResult, Failure<CheckResult>> {
+  const r = new Checker(contract, "input", [], promptFnDefs).checkPromptFnsOnly();
+  return r.errors.length > 0 ? err(recoverable(r.errors, r)) : ok(r);
 }
 

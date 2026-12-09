@@ -27,7 +27,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { assemblePackage, checkFlow, lowerFlow, parseFlow } from "../../dsl/src/index.ts";
+import { assemblePackage, checkFlow, lowerFlow, parseFlow } from "../../dsl/test/_helpers.ts";
 import { storedToDeclared } from "../src/to-declared.ts";
 import * as schema from "@silvermelon233/cflows-schema";
 import type { FlowContract } from "../../schema/src/field-types.ts";

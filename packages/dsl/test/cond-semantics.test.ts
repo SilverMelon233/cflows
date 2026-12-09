@@ -19,11 +19,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { checkTemplateBody } from "../src/template-check.ts";
-import { parseExprCode } from "../src/parser.ts";
 import { checkCondExpr } from "../src/cond-semantics.ts";
 import { typeOfAst } from "../src/expr-type.ts";
 import { typeAtPathTolerant } from "../../schema/src/field-path.ts";
 import type { FieldType } from "../../schema/src/field-types.ts";
+import { parseExprCode } from "./_helpers.ts";
 
 /* ══════════════ 测试用字段表（含下钻） ══════════════ */
 

@@ -22,10 +22,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { parseFlow, parseExprCode } from "../src/parser.ts";
-import { checkFlow } from "../src/checker.ts";
-import { lowerFlow } from "../src/lower.ts";
 import type { FlowContract } from "../../schema/src/field-types.ts";
+import { checkFlow, lowerFlow, parseExprCode, parseFlow } from "./_helpers.ts";
 
 const CONTRACT: FlowContract = {
   input: {

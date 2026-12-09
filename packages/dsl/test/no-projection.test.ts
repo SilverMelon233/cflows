@@ -28,11 +28,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { z } from "zod";
 
-import { parseFlow } from "../src/parser.ts";
-import { checkFlow } from "../src/checker.ts";
-import { lowerFlow } from "../src/lower.ts";
 import { defineFunction } from "@silvermelon233/cflows-engine";
 import type { FlowContract } from "../../schema/src/field-types.ts";
+import { checkFlow, lowerFlow, parseFlow } from "./_helpers.ts";
 
 /** 单输出「标量」函数：输出键 `messages`。 */
 defineFunction({

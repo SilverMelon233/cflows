@@ -22,9 +22,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { parseFlow } from "../src/parser.ts";
-import { checkFlow } from "../src/checker.ts";
 import type { FlowContract } from "../../schema/src/field-types.ts";
+import { checkFlow, parseFlow } from "./_helpers.ts";
 
 const CONTRACT: FlowContract = {
   input: { kind: "object", fields: { n: { kind: "int" } } },

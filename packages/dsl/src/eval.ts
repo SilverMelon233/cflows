@@ -417,8 +417,8 @@ function evalCall(e: Extract<Expr, { kind: "call" }>, scope: EvalScope, read: Fi
 /** 解析 + 求值一段代码（给 `renderTemplate` 的 `evalExpr` 用）。 */
 export function evalCode(code: string, scope: EvalScope, read: FieldReader): unknown {
   const parsed = parseExprCode(code);
-  if (!parsed.expr) return undefined;
-  return evalValue(parsed.expr, scope, read);
+  if (parsed.isErr()) return undefined;
+  return evalValue(parsed.value, scope, read);
 }
 
 /**

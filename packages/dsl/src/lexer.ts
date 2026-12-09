@@ -25,6 +25,8 @@
  */
 
 import { createToken, Lexer } from "chevrotain";
+import { err, ok, type Result } from "neverthrow";
+import { fatal, type Failure } from "./failure.js";
 
 const token = (name: string, pattern: RegExp, opts: Record<string, unknown> = {}) =>
   createToken({ name, pattern, ...opts } as never);
@@ -201,19 +203,15 @@ export interface LexError {
  * 单独导出而不是让 parser 内部调，是为了让「词法错误」与「语法错误」
  * 能分别报告 —— 作者看到「字符串没闭合」比看到「expected }」有用得多。
  */
-export function tokenize(source: string): {
-  tokens: readonly FlowToken[];
-  errors: readonly LexError[];
-} {
+export function tokenize(source: string): Result<readonly FlowToken[], Failure> {
   const r = FlowLexer.tokenize(source);
-  return {
-    tokens: r.tokens as FlowToken[],
-    errors: r.errors.map((e) => ({
-      line: e.line ?? 1,
-      column: e.column ?? 1,
-      message: e.message,
-    })),
-  };
+  const errors: LexError[] = r.errors.map((e) => ({
+    line: e.line ?? 1,
+    column: e.column ?? 1,
+    message: e.message,
+  }));
+  if (errors.length > 0) return err(fatal(errors));
+  return ok(r.tokens as FlowToken[]);
 }
 
 /* ── 关键字判定（parser 用，不是 lexer） ── */

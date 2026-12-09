@@ -21,6 +21,8 @@
  */
 
 import { EmbeddedActionsParser } from "chevrotain";
+import { err, ok, type Result } from "neverthrow";
+import { fatal, type Failure, type Diagnostic } from "./failure.js";
 
 import { allTokens, isKw, isPunct } from "./lexer.js";
 import type {
@@ -1237,16 +1239,11 @@ function extractInterpolations(msg: string): string[] {
  * 复用 `parserInstance.expressionOnly` —— 所以模板插值与 `.flow` 语句
  * 里的表达式**完全同一套语法**：`func(a)`、`a > b`、`x elementOf xs`。
  */
-export function parseExprCode(code: string): {
-  expr: Expr | CondExpr | null;
-  errors: readonly ParseError[];
-} {
-  const { tokens, errors: lexErrors } = tokenizeCached(code);
-  if (lexErrors.length > 0) {
-    return { expr: null, errors: lexErrors };
-  }
+export function parseExprCode(code: string): Result<Expr | CondExpr, Failure> {
+  const lex = tokenizeCached(code);
+  if (lex.isErr()) return err(lex.error);
 
-  parserInstance.input = tokens as never;
+  parserInstance.input = lex.value as never;
   const expr = parserInstance.expressionOnly();
   const errors: ParseError[] = parserInstance.errors.map((e) => ({
     line: e.token?.startLine ?? 1,
@@ -1255,7 +1252,8 @@ export function parseExprCode(code: string): {
   }));
   parserInstance.errors = [];
 
-  return { expr: errors.length > 0 ? null : (expr as unknown as Expr | CondExpr), errors };
+  if (errors.length > 0) return err(fatal(errors));
+  return ok(expr as unknown as Expr | CondExpr);
 }
 
 const parserInstance = new FlowParser();
@@ -1265,21 +1263,13 @@ const parserInstance = new FlowParser();
  *
  * 词法错误与语法错误都会返回，不会抛异常 —— 调用方决定怎么展示。
  */
-export function parseFlow(source: string): {
-  file: FlowFile | null;
-  errors: readonly ParseError[];
-} {
-  const { tokens, errors: lexErrors } = tokenizeCached(source);
+export function parseFlow(source: string): Result<FlowFile, Failure> {
+  const lex = tokenizeCached(source);
+  if (lex.isErr()) return err(lex.error);
 
-  const errors: ParseError[] = lexErrors.map((e) => ({
-    line: e.line,
-    column: e.column,
-    message: e.message,
-  }));
+  const errors: ParseError[] = [];
 
-  if (errors.length > 0) return { file: null, errors };
-
-  parserInstance.input = tokens as never;
+  parserInstance.input = lex.value as never;
   parserInstance.semanticErrors.length = 0;
   const file = parserInstance.flowFile();
 
@@ -1337,7 +1327,8 @@ export function parseFlow(source: string): {
     errors.splice(0, errors.length, ...replaced);
   }
 
-  return { file: errors.length > 0 ? null : (file as unknown as FlowFile), errors };
+  if (errors.length > 0) return err(fatal(errors));
+  return ok(file as unknown as FlowFile);
 }
 
 /** 找出以 `prompt_macro` 开头的行号（1-based）。 */
@@ -1356,19 +1347,12 @@ function findPromptMacroLines(source: string): number[] {
  * 每个定义以 `promptfn` 关键字开头。文件里可以有多个，**顺序无关**
  * （调用关系由 checker 先收集全部签名再检查函数体）。
  */
-export function parsePromptFns(source: string): {
-  fns: readonly PromptFnStmt[];
-  errors: readonly ParseError[];
-} {
-  const { tokens, errors: lexErrors } = tokenizeCached(source);
-  const errors: ParseError[] = lexErrors.map((e) => ({
-    line: e.line,
-    column: e.column,
-    message: e.message,
-  }));
-  if (errors.length > 0) return { fns: [], errors };
+export function parsePromptFns(source: string): Result<readonly PromptFnStmt[], Failure> {
+  const lex = tokenizeCached(source);
+  if (lex.isErr()) return err(lex.error);
+  const errors: ParseError[] = [];
 
-  parserInstance.input = tokens as never;
+  parserInstance.input = lex.value as never;
   parserInstance.semanticErrors.length = 0;
   const fns = parserInstance.promptFnFile();
 
@@ -1383,7 +1367,8 @@ export function parsePromptFns(source: string): {
   }
   parserInstance.errors = [];
 
-  return { fns: errors.length > 0 ? [] : fns, errors };
+  if (errors.length > 0) return err(fatal(errors));
+  return ok(fns);
 }
 
 /* 避免循环导入：这里直接引 lexer 的 tokenize */

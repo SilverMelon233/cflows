@@ -78,6 +78,16 @@ export {
 } from "./file-kinds.js";
 
 export {
+  fatal,
+  recoverable,
+  isRecoverable,
+  type Failure,
+  type FatalFailure,
+  type RecoverableFailure,
+  type Diagnostic,
+} from "./failure.js";
+
+export {
   translateError,
   translateErrors,
   type ErrorCode,

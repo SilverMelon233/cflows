@@ -10,7 +10,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { assemblePackage, type FlowPackage } from "../src/package.ts";
+import { type FlowPackage } from "../src/package.ts";
+import { assemblePackage } from "./_helpers.ts";
 
 const MAIN = `p.usr = prompt '''\${prompt.sys}
 

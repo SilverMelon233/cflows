@@ -18,12 +18,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { parseFlow } from "../src/parser.ts";
-import { checkFlow } from "../src/checker.ts";
-import { lowerFlow } from "../src/lower.ts";
 import { emitFlow, stmtRanges, condToSource, exprToSource } from "../src/emit.ts";
 import type { FlowContract } from "../../schema/src/field-types.ts";
 import type { StoredFlow } from "../../schema/src/flow-def.ts";
+import { checkFlow, lowerFlow, parseFlow } from "./_helpers.ts";
 
 /**
  * `emitFlow` 现在返回 `Result` —— 测试里绝大多数用例期望成功，

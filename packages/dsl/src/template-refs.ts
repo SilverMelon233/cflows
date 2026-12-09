@@ -93,8 +93,8 @@ function collectLocals(nodes: readonly TplNode[], out: Set<string>): void {
 
 function collectCode(code: string, out: Set<string>): void {
   const parsed = parseExprCode(code);
-  if (!parsed.expr) return;
-  collectFrom(parsed.expr, out);
+  if (parsed.isErr()) return;
+  collectFrom(parsed.value, out);
 }
 
 function collectFrom(e: Expr | CondExpr, out: Set<string>): void {
@@ -247,8 +247,8 @@ function walkHelpers(nodes: readonly TplNode[], out: FlowHelperCall[]): void {
 
 function collectCalls(code: string, out: FlowHelperCall[]): void {
   const parsed = parseExprCode(code);
-  if (!parsed.expr) return;
-  collectCallsFrom(parsed.expr, out);
+  if (parsed.isErr()) return;
+  collectCallsFrom(parsed.value, out);
 }
 
 function collectCallsFrom(e: Expr | CondExpr, out: FlowHelperCall[]): void {

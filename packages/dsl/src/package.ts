@@ -39,6 +39,8 @@
  * 不碰 HTTP。放在 dsl 里，命令行、编辑器、服务端可以共用同一份实现。
  */
 
+import { err, ok, type Result } from "neverthrow";
+import { fatal, recoverable, type Failure } from "./failure.js";
 import { expandUse, type ExpandError, type ExpandResult, type FileReader } from "./preprocess.js";
 import type { MacroDef } from "./template-render.js";
 import { parsePromptFns } from "./parser.js";
@@ -119,7 +121,7 @@ export const PROMPTFNS_EXT = "promptfn";
  * ③ 插在最前面而不是某处，是因为 `prompt.xxx` 的可见性与定义位置无关
  * （`.flow` 里 `prompt.a` 在任何语句处都可用），放前面最容易读。
  */
-export function assemblePackage(pkg: FlowPackage): AssembleResult {
+export function assemblePackage(pkg: FlowPackage): Result<AssembleResult, Failure<AssembleResult>> {
   const errors: AssembleError[] = [];
 
   const byPath = new Map(pkg.files.map((f) => [f.path, f.content]));
@@ -128,21 +130,18 @@ export function assemblePackage(pkg: FlowPackage): AssembleResult {
   const mainPath = `${pkg.name}.flow`;
   const main = byPath.get(mainPath);
   if (main === undefined) {
-    return {
-      source: "",
-      origins: [],
-      macros: [],
-      promptFns: [],
-      errors: [
+    return err(
+      fatal([
         {
           file: null,
           line: 1,
+          column: 1,
           message:
             `包里没有主文件 ${mainPath}。` +
             `一份 flow 包必须有一个与目录同名的 .flow 作为入口。`,
         },
-      ],
-    };
+      ]),
+    );
   }
 
   /*
@@ -168,9 +167,12 @@ export function assemblePackage(pkg: FlowPackage): AssembleResult {
   const promptFnsSrc = byPath.get(promptFnsPath);
   if (promptFnsSrc !== undefined) {
     const parsed = parsePromptFns(promptFnsSrc);
-    promptFns = parsed.fns;
-    for (const e of parsed.errors) {
-      errors.push({ file: promptFnsPath, line: e.line, message: e.message });
+    if (parsed.isErr()) {
+      for (const e of parsed.error.diagnostics) {
+        errors.push({ file: promptFnsPath, line: e.line, message: e.message });
+      }
+    } else {
+      promptFns = parsed.value;
     }
   }
 
@@ -255,7 +257,8 @@ export function assemblePackage(pkg: FlowPackage): AssembleResult {
     }
   }
 
-  return { source: expanded.source, origins: expanded.origins, macros, promptFns, errors };
+  const result = { source: expanded.source, origins: expanded.origins, macros, promptFns, errors };
+  return errors.length > 0 ? err(recoverable(errors, result)) : ok(result);
 }
 
 /* `ExpandError` 目前只用于类型对齐，避免「解构了却没用」的告警 */

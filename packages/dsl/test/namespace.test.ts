@@ -25,8 +25,6 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { z } from "zod";
 
-import { parseFlow } from "../src/parser.ts";
-import { checkFlow } from "../src/checker.ts";
 /* 触发模板关键字登记 */
 import "../src/template-ast.ts";
 import { defineHelper } from "@silvermelon233/cflows-helpers";
@@ -37,6 +35,7 @@ import {
   isValidName,
 } from "@silvermelon233/cflows-schema";
 import type { FlowContract } from "../../schema/src/field-types.ts";
+import { checkFlow, parseFlow } from "./_helpers.ts";
 
 /* ══════════════ 一、注册期：跨类别冲突 ══════════════ */
 

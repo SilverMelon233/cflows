@@ -26,6 +26,8 @@
  *    `<种类>@<目标字段>`，冲突时加序号。**用户看不到也不需要知道**。
  */
 
+import { err, ok, type Result } from "neverthrow";
+import { recoverable, type Failure } from "./failure.js";
 import type { FieldType } from "@silvermelon233/cflows-schema";
 import type { PromptFnStmt } from "./ast.js";
 import {
@@ -851,6 +853,8 @@ class Lowerer {
 }
 
 /** 对外入口。 */
-export function lowerFlow(file: FlowFile, opts: LowerOptions): LowerResult {
-  return new Lowerer(opts, opts.checked.types).run(file);
+export function lowerFlow(file: FlowFile, opts: LowerOptions): Result<LowerResult, Failure<LowerResult>> {
+  const r = new Lowerer(opts, opts.checked.types).run(file);
+  /* 有错时 Err 仍携带 partial（macros 等）供调用方尽力渲染/诊断 */
+  return r.errors.length > 0 ? err(recoverable(r.errors, r)) : ok(r);
 }

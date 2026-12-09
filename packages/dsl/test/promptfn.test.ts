@@ -1,9 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseFlow, parsePromptFns } from "../src/parser.ts";
-import { checkFlow } from "../src/checker.ts";
-import { lowerFlow } from "../src/lower.ts";
 import { renderTemplateSource } from "../src/template-render.ts";
+import { checkFlow, checkPromptFns, lowerFlow, parseFlow, parsePromptFns } from "./_helpers.ts";
 
 const CONTRACT = {
   input: { kind: "object" as const, fields: {
@@ -113,7 +111,6 @@ test("promptfn 进入 lower 的 macros，模板体渲染正确", () => {
 });
 
 // ── 单独编译（不依赖 flow）──
-import { checkPromptFns } from "../src/checker.ts";
 
 test("单个 promptfn 可脱离 flow 单独编译通过", () => {
   const pf = parsePromptFns(

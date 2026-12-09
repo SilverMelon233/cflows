@@ -15,11 +15,9 @@
  *   engine: toDeclared（物化）→ runDeclaredFlow（调度）
  */
 import { test } from "node:test";
+import { parseFlow, checkFlow, lowerFlow } from "../packages/dsl/test/_helpers.ts";
 import assert from "node:assert/strict";
 
-import { parseFlow } from "../packages/dsl/src/parser.ts";
-import { checkFlow } from "../packages/dsl/src/checker.ts";
-import { lowerFlow } from "../packages/dsl/src/lower.ts";
 import { templateFieldRefs, templateLocalNames, templateHelperCalls } from "../packages/dsl/src/template-refs.ts";
 import { renderTemplateSource } from "../packages/dsl/src/template-render.ts";
 import { storedToDeclared } from "../packages/engine/src/to-declared.ts";

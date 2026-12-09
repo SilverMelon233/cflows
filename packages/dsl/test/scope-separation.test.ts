@@ -14,14 +14,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { z } from "zod";
 
-import { parseFlow, parseExprCode } from "../src/parser.ts";
-import { checkFlow } from "../src/checker.ts";
 import { evalValue } from "../src/eval.ts";
 /* 触发「保留名登记」（内建函数名注入 helper 注册表） */
 import "../src/template-check.ts";
 import { defineHelper } from "@silvermelon233/cflows-helpers";
 import { defineFunction } from "@silvermelon233/cflows-engine";
 import type { FlowContract } from "../../schema/src/field-types.ts";
+import { checkFlow, parseExprCode, parseFlow } from "./_helpers.ts";
 
 /* 注册一个 function 和一个 helper（名字不冲突，便于观察） */
 defineFunction({

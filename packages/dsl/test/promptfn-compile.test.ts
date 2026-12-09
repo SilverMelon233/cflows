@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parsePromptFns } from "../src/parser.ts";
 import { compilePromptFns } from "../src/promptfn-compile.ts";
+import { parsePromptFns } from "./_helpers.ts";
 
 const CONTRACT = {
   input: { kind: "object" as const, fields: {

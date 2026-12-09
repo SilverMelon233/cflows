@@ -471,8 +471,8 @@ function parseTypeExpr(text: string): Expr | null {
    */
   const probe = `x = f(returns=${text});`;
   const r = parseFlow(probe);
-  if (r.errors.length > 0 || !r.file) return null;
-  const st = r.file.stmts[0];
+  if (r.isErr()) return null;
+  const st = r.value.stmts[0];
   if (st?.kind !== "assign" || st.value.kind !== "call") return null;
   return st.value.args.find((a) => a.name === "returns")?.value ?? null;
 }
@@ -492,15 +492,15 @@ function setExpr(
   }
 
   const parsed = parseExprCode(op.expr);
-  if (!parsed.expr) {
+  if (parsed.isErr()) {
     return {
       stmt: op.stmt,
-      message: `表达式解析失败：${parsed.errors[0]?.message ?? "未知"}`,
+      message: `表达式解析失败：${parsed.error.diagnostics[0]?.message ?? "未知"}`,
     };
   }
 
   return rewrite(file, path, (s) =>
-    s.kind === "assign" ? { ...s, value: parsed.expr! } : s,
+    s.kind === "assign" ? { ...s, value: parsed.value } : s,
   );
 }
 
@@ -559,13 +559,13 @@ function setCond(
   if (!path) return { stmt: op.stmt, message: "语句 id 不合法" };
 
   const parsed = parseExprCode(op.cond);
-  if (!parsed.expr) {
+  if (parsed.isErr()) {
     return {
       stmt: op.stmt,
-      message: `条件解析失败：${parsed.errors[0]?.message ?? "未知"}`,
+      message: `条件解析失败：${parsed.error.diagnostics[0]?.message ?? "未知"}`,
     };
   }
-  const cond = parsed.expr as CondExpr;
+  const cond = parsed.value as CondExpr;
 
   const found = findStmt(file, path);
   if (isStmtError(found)) return found;
@@ -607,33 +607,33 @@ function addStmt(
 ): FlowFile | PatchError {
   /* ① 解析要插入的源码 —— 必须恰好一条语句 */
   const parsed = parseFlow(op.source);
-  if (parsed.errors.length > 0 || !parsed.file) {
+  if (parsed.isErr()) {
     return {
       stmt: op.at,
-      message: `新语句解析失败：${parsed.errors[0]?.message ?? "未知"}`,
+      message: `新语句解析失败：${parsed.error.diagnostics[0]?.message ?? "未知"}`,
     };
   }
-  if (parsed.file.stmts.length !== 1) {
+  if (parsed.value.stmts.length !== 1) {
     return {
       stmt: op.at,
-      message: `新增语句必须恰好一条，收到 ${parsed.file.stmts.length} 条`,
+      message: `新增语句必须恰好一条，收到 ${parsed.value.stmts.length} 条`,
     };
   }
 
-  let insert: Stmt = parsed.file.stmts[0]!;
+  let insert: Stmt = parsed.value.stmts[0]!;
 
   /* ② 可选条件：包一层 if */
   if (op.cond !== undefined && op.cond !== null && op.cond.trim() !== "") {
     const condParsed = parseExprCode(op.cond);
-    if (!condParsed.expr) {
+    if (condParsed.isErr()) {
       return {
         stmt: op.at,
-        message: `条件解析失败：${condParsed.errors[0]?.message ?? "未知"}`,
+        message: `条件解析失败：${condParsed.error.diagnostics[0]?.message ?? "未知"}`,
       };
     }
     insert = {
       kind: "if",
-      cond: condParsed.expr as CondExpr,
+      cond: condParsed.value as CondExpr,
       body: insert,
       pos: insert.pos,
     };

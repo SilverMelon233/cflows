@@ -21,9 +21,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ok } from "neverthrow";
 
-import { parseFlow } from "../../dsl/src/parser.ts";
-import { checkFlow } from "../../dsl/src/checker.ts";
-import { lowerFlow } from "../../dsl/src/lower.ts";
+import { parseFlow, checkFlow, lowerFlow } from "../../dsl/test/_helpers.ts";
 import { templateFieldRefs, templateLocalNames } from "../../dsl/src/template-refs.ts";
 import { storedToDeclared } from "../src/to-declared.ts";
 import { runDeclaredFlow } from "../src/define.ts";

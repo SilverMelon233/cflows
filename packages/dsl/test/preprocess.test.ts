@@ -21,10 +21,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { expandUse, originOf, type FileReader } from "../src/preprocess.ts";
-import { parseFlow } from "../src/parser.ts";
-import { checkFlow } from "../src/checker.ts";
-import { lowerFlow } from "../src/lower.ts";
 import type { FlowContract } from "../../schema/src/field-types.ts";
+import { checkFlow, lowerFlow, parseFlow } from "./_helpers.ts";
 
 /** 内存文件系统 —— 测试不该依赖真实磁盘。 */
 function memReader(files: Record<string, string>): FileReader {
