@@ -20,7 +20,7 @@
  * 这样 parser 可以完全独立单测（输入源码、输出 AST，不依赖引擎）。
  */
 
-import { EmbeddedActionsParser } from "chevrotain";
+import { EmbeddedActionsParser, type TokenType, type IToken } from "chevrotain";
 import { err, ok, type Result } from "neverthrow";
 import { fatal, type Failure } from "./failure.js";
 
@@ -81,7 +81,7 @@ class FlowParser extends EmbeddedActionsParser {
   readonly semanticErrors: ParseError[] = [];
 
   constructor() {
-    super(allTokens as never, {
+    super(allTokens as TokenType[], {
       /*
        * 关掉错误恢复。
        *
@@ -141,7 +141,7 @@ class FlowParser extends EmbeddedActionsParser {
     while (!this.isAtEnd()) {
       /* 允许空语句（多余的 `;`） */
       if (isPunct(this.LA(1), "Semicolon")) {
-        this.CONSUME(allTokens.find((t) => t.name === "Semicolon") as never);
+        this.CONSUME(allTokens.find((t) => t.name === "Semicolon") as TokenType);
         continue;
       }
       stmts.push(this.subTyped<Stmt>(this.statement));
@@ -1053,7 +1053,7 @@ class FlowParser extends EmbeddedActionsParser {
     const op = compareOpOf(opTok.image);
     if (op) {
       const opTokenType = byName(opTok.tokenType.name);
-      this.CONSUME(opTokenType as never);
+      this.CONSUME(opTokenType as TokenType);
       const right = this.subTyped<Expr>(this.concatExpr);
       return { kind: "compare", op, left, right, pos: start };
     }
@@ -1243,7 +1243,7 @@ export function parseExprCode(code: string): Result<Expr | CondExpr, Failure> {
   const lex = tokenizeCached(code);
   if (lex.isErr()) return err(lex.error);
 
-  parserInstance.input = lex.value as never;
+  parserInstance.input = lex.value as IToken[];
   const expr = parserInstance.expressionOnly();
   const errors: ParseError[] = parserInstance.errors.map((e) => ({
     line: e.token?.startLine ?? 1,
@@ -1269,7 +1269,7 @@ export function parseFlow(source: string): Result<FlowFile, Failure> {
 
   const errors: ParseError[] = [];
 
-  parserInstance.input = lex.value as never;
+  parserInstance.input = lex.value as IToken[];
   parserInstance.semanticErrors.length = 0;
   const file = parserInstance.flowFile();
 
@@ -1352,7 +1352,7 @@ export function parsePromptFns(source: string): Result<readonly PromptFnStmt[], 
   if (lex.isErr()) return err(lex.error);
   const errors: ParseError[] = [];
 
-  parserInstance.input = lex.value as never;
+  parserInstance.input = lex.value as IToken[];
   parserInstance.semanticErrors.length = 0;
   const fns = parserInstance.promptFnFile();
 

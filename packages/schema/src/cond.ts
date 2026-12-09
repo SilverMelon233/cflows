@@ -565,7 +565,7 @@ export function literalsIn(c: Cond): Literal[] {
   if ("any" in c) return c.any.flatMap(literalsIn);
   if ("not" in c) return literalsIn(c.not);
 
-  const operand = operandOf(c as never);
+  const operand = operandOf(c);
   const list = Array.isArray(operand) ? operand : [operand];
 
   return list.flatMap((v) => (typeof v === "number" ? [v, v - 1, v + 1] : [v]));
@@ -659,7 +659,7 @@ export function evalAt(c: Cond, v: FieldValue): boolean {
   /* `not` 就是布尔取反 —— null 是普通可比较值，不再有特例 */
   if ("not" in c) return !evalAt(c.not, v);
 
-  return evalLeaf(c, v, operandOf(c as never) as Literal | readonly Literal[]);
+  return evalLeaf(c, v, operandOf(c) as Literal | readonly Literal[]);
 }
 
 /**
@@ -784,15 +784,21 @@ function buildCondSchema(): z.ZodType<Cond> {
     values: z.array(LiteralSchema),
   });
 
+  /*
+   * 从运行时数组拼一个递归判别联合 schema —— zod 的 `z.union` 要求
+   * 编译期已知的非空元组，而 `leaf` 是按 OP_NAMES 动态 map 出来的，
+   * 静态类型无法表达。这里收敛为**一处**精确 cast（`z.ZodTypeAny`），
+   * 而不是散落的 `as never`。
+   */
   const Cond: z.ZodType<Cond> = z.lazy(() =>
     z.union([
-      ...(leaf as never[]),
-      literalLeft as never,
+      ...leaf,
+      literalLeft,
       z.object({ all: z.array(Cond) }),
       z.object({ any: z.array(Cond) }),
       z.object({ not: Cond }),
-    ] as never),
-  ) as never;
+    ] as unknown as [z.ZodTypeAny, z.ZodTypeAny, ...z.ZodTypeAny[]]),
+  ) as unknown as z.ZodType<Cond>;
 
   /*
    * 加 refId —— `Cond` 是递归的（all/any 里又是 Cond），

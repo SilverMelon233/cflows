@@ -157,7 +157,7 @@ function convertNode(
           assign[target] = n.from[target];
         }
       }
-      return { kind: "assign", ...base, assign: assign as never };
+      return { kind: "assign", ...base, assign: assign };
     }
 
     case "fail":
@@ -193,5 +193,5 @@ function convertFields(
 }
 
 function toJsonSchemaOrUndefined(schema: z.ZodType): Record<string, unknown> | undefined {
-  return safeJsonSchema(schema).unwrapOr(undefined as never);
+  return safeJsonSchema(schema).unwrapOr(undefined);
 }

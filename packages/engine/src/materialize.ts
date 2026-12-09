@@ -27,7 +27,7 @@ import { type NodeFailure } from "./compile.js";
  */
 function toFieldType(schema: unknown): FieldType | null {
   try {
-    return fromJsonSchema(z.toJSONSchema(schema as never, { io: "output" }) as unknown);
+    return fromJsonSchema(z.toJSONSchema(schema as z.core.$ZodType, { io: "output" }) as unknown);
   } catch {
     return null;
   }

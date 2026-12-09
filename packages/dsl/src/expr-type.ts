@@ -345,7 +345,8 @@ export function typeOfAst(
       if (!spec) return null;
       const keys = Object.keys(spec.outputs);
       if (keys.length !== 1) return null;
-      return toField(spec.outputs[keys[0]!] as never);
+      const only = spec.outputs[keys[0]!];
+      return only ? toField(only) : null;
     }
   }
 }

@@ -29,7 +29,7 @@ import { err, ok, type Result } from "neverthrow";
 import { fatal, type Failure } from "./failure.js";
 
 const token = (name: string, pattern: RegExp, opts: Record<string, unknown> = {}) =>
-  createToken({ name, pattern, ...opts } as never);
+  createToken({ name, pattern, ...opts });
 
 /* ── 跳过：空白与注释 ── */
 const WhiteSpace = token("WhiteSpace", /[ \t\r\n]+/, { group: Lexer.SKIPPED });
@@ -184,7 +184,7 @@ export const allTokens = [
   Percent,
 ];
 
-export const FlowLexer = new Lexer(allTokens as never, {
+export const FlowLexer = new Lexer(allTokens, {
   positionTracking: "full",
 });
 

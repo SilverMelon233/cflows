@@ -485,7 +485,7 @@ class Lowerer {
       id: this.ids.alloc("assign", s.targets[0]!.path),
       /* `assign` 必填（schema 要求），表达式赋值时给空对象 */
       assign: {},
-      expr: expr as never,
+      expr,
       ...(when ? { when } : {}),
     });
   }
@@ -527,7 +527,7 @@ class Lowerer {
     this.nodes.push({
       kind: "assign",
       id: this.ids.alloc("assign", s.targets[0]!.path),
-      assign: assign as never,
+      assign,
       ...(when ? { when } : {}),
     });
   }
@@ -625,7 +625,7 @@ class Lowerer {
       return {
         field: c.left.path,
         op,
-        value: literalValOf(c.right) as never,
+        value: literalValOf(c.right),
         ...(c.left.nonNull ? { nonNull: true } : {}),
       } as Cond;
     }
@@ -635,7 +635,7 @@ class Lowerer {
       return {
         field: c.right.path,
         op: flipped,
-        value: literalValOf(c.left) as never,
+        value: literalValOf(c.left),
         ...(c.right.nonNull ? { nonNull: true } : {}),
       } as Cond;
     }
@@ -745,7 +745,7 @@ class Lowerer {
       return {
         field: container,
         op: "elementOf",
-        values: [literalValOf(c.left) as never],
+        values: [literalValOf(c.left)],
       } as unknown as Cond;
     }
 

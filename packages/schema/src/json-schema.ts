@@ -10,7 +10,7 @@ export function safeJsonSchema(
   io: "input" | "output" = "input",
 ): Result<Record<string, unknown>, JsonSchemaError> {
   try {
-    const json = z.toJSONSchema(schema as never, { io });
+    const json = z.toJSONSchema(schema, { io });
     return ok(json as Record<string, unknown>);
   } catch (e) {
     return err({ message: e instanceof Error ? e.message : String(e) });

@@ -311,7 +311,7 @@ class CodecFactory {
     /* 入口归一化：调用方可能传 zod（测试 / 旧代码），内部只用 FieldType */
     this.table = Object.fromEntries(
       Object.entries(table).flatMap(([k, v]) => {
-        const t = toField(v as never);
+        const t = toField(v);
         return t ? [[k, t] as const] : [];
       }),
     );
@@ -337,14 +337,14 @@ class CodecFactory {
   private resolveFieldType(field: string): FieldType | undefined {
     const direct = this.table[field];
     if (direct !== undefined) {
-      const t = toField(direct as never);
+      const t = toField(direct);
       if (t) return t;
     }
     /* 最长前缀 + 下钻 */
     const ref = resolveFieldRef(field, (k) => this.table[k] !== undefined);
     const root = this.table[ref.key];
     if (root === undefined) return undefined;
-    const rootType = toField(root as never);
+    const rootType = toField(root);
     if (!rootType) return undefined;
     if (ref.rest.length === 0) return rootType;
     return typeAtPathTolerant(rootType, ref.rest.join(".")) ?? undefined;
@@ -603,7 +603,7 @@ function encodeCond(
   const def = OPS[c.op];
 
   const term = def.encode(
-    { term: codec.term, operand: operandOf(c as never) },
+    { term: codec.term, operand: operandOf(c) },
     {
       literal: (t: unknown, v: Literal) => encodeEq(codec, v, Z3) ?? null,
       isNumeric: codec.kind === "int" || codec.kind === "real",
@@ -623,7 +623,7 @@ function encodeCond(
             }
           : undefined,
     },
-    Z3 as never,
+    Z3,
   );
 
   if (term === null) {
@@ -776,7 +776,7 @@ function sanitize(s: string): string {
 
 export function buildQueries(
   compiled: {
-    readonly table: Readonly<Record<string, FieldType | import("zod").ZodType>>;
+    readonly table: Readonly<Record<string, FieldType>>;
     readonly producers: ReadonlyMap<string, readonly {
       readonly id: string;
       readonly inputs: Readonly<Record<string, SchemaRef>>;

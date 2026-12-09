@@ -45,7 +45,7 @@ import {
  * 直接写 `z.string()` 更自然。归一化在进入编译时做一次（`toField`），
  * 之后全程只谈 FieldType。
  */
-export type SchemaRef = FieldType | z.ZodType;
+export type SchemaRef = FieldType | z.core.$ZodType;
 
 export type FieldMap = Readonly<Record<string, SchemaRef>>;
 
@@ -65,7 +65,7 @@ export function toField(ref: SchemaRef): FieldType | null {
     return ref as FieldType;
   }
   try {
-    return fromJsonSchema(safeJsonSchema(ref as z.ZodType).unwrapOr(undefined as never) as unknown);
+    return fromJsonSchema(safeJsonSchema(ref as z.ZodType).unwrapOr(undefined) as unknown);
   } catch {
     return null;
   }

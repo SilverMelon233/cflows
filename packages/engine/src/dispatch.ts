@@ -167,7 +167,7 @@ export function dispatch<Ctx = unknown>(
   for (const node of compiled.nodes) {
     world.watch({
       id: node.id,
-      inputs: Object.fromEntries(watchedFields(node).map((f) => [f, node.inputs[f] ?? (undefined as never)])),
+      inputs: Object.fromEntries(watchedFields(node).map((f) => [f, node.inputs[f] ?? (undefined)])),
     });
   }
 

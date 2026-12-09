@@ -96,7 +96,7 @@ export async function verifyStoredFlowForPublish(
      */
     callLlm: async () => err({ message: "verify 阶段不该调用 LLM", retryable: false }),
     renderPrompt: () => "",
-  } as never);
+  });
   if (bound.isErr()) {
     return err({ flow: flow.name, stage: "definition", reason: bound.error });
   }
@@ -178,14 +178,18 @@ export async function verifyStoredFlowForPublish(
 async function proveFlow(
   compiled: {
     table: Readonly<Record<string, import("@silvermelon233/cflows-schema").FieldType>>;
-    producers: ReadonlyMap<string, readonly { id: string; when?: unknown }[]>;
+    producers: ReadonlyMap<string, readonly {
+      readonly id: string;
+      readonly inputs: Readonly<Record<string, import("./compile.js").SchemaRef>>;
+      readonly when?: import("@silvermelon233/cflows-schema").Cond;
+    }[]>;
     requiredOutputs: readonly string[];
   },
   _fieldTypes: ReadonlyMap<string, import("@silvermelon233/cflows-schema").FieldType>,
   _timeoutMs?: number,
 ): Promise<Result<string[], Z3UnavailableError>> {
   const failures: string[] = [];
-  const table = compiled.table as never;
+  const table = compiled.table;
 
   /**
    * 把 `ResultAsync` 的结果并进 `failures`。
@@ -217,7 +221,7 @@ async function proveFlow(
       proveMutualExclusion({
         table,
         producers: withWhen.map((n) => ({ id: n.id, when: n.when })),
-      } as never),
+      }),
       (mx) => {
         if (!mx.exclusive) {
           failures.push(
@@ -253,7 +257,7 @@ async function proveFlow(
       proveExhaustive({
         table,
         producers: withWhen.map((n) => ({ id: n.id, when: n.when })),
-      } as never),
+      }),
       (ex) => {
         if (!ex.exhaustive) {
           failures.push(
@@ -268,7 +272,7 @@ async function proveFlow(
   }
 
   /* ③ 可达：每个响应字段都能被产出 */
-  const queries = buildQueries(compiled as never, new Set(compiled.requiredOutputs) as never);
+  const queries = buildQueries(compiled, new Set(compiled.requiredOutputs));
   for (const q of queries) {
     const env = await step(verifyCoverage(q), (r) => {
       if (!r.proved) {

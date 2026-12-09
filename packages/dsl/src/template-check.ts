@@ -48,7 +48,7 @@ import {
 } from "@silvermelon233/cflows-schema";
 import type { Pos } from "./ast.js";
 import { parseTemplate } from "./template-ast.js";
-import { checkTemplate } from "./template-render.js";
+import { checkTemplate, type MacroDef } from "./template-render.js";
 import { parseExprCode } from "./parser.js";
 import { checkCondExpr } from "./cond-semantics.js";
 import { helperTypeOf, helperTypesAll } from "@silvermelon233/cflows-helpers";
@@ -74,7 +74,7 @@ export interface TemplateCheckContext {
   /** `.format(name = expr)` 声明的别名（名字 → 类型）。 */
   readonly aliases?: ReadonlyMap<string, FieldType>;
   /** 宏表（兼容期保留）。 */
-  readonly macros?: ReadonlyMap<string, unknown>;
+  readonly macros?: ReadonlyMap<string, MacroDef>;
   /**
    * prompt 函数表（`.flow` 里的 `promptfn` 定义）。
    * 每个：参数类型（供校验实参）+ 返回类型（供推出调用类型）。
@@ -135,7 +135,7 @@ export function checkTemplateBody(
       },
       evalExpr: () => undefined, /* 编译期不求值 */
       checkCond: (code) => templateCondIssues(code, ctx, aliases),
-      ...(ctx.macros ? { macros: ctx.macros as never } : {}),
+      ...(ctx.macros ? { macros: ctx.macros } : {}),
     },
     startPos,
   );
@@ -298,7 +298,7 @@ function helperRefIssues(
       const want = types.args[arg.index] ?? types.rest;
       if (!want) continue;
 
-      const wantType = fromZod(want as never);
+      const wantType = fromZod(want);
       if (!wantType) continue;
 
       const got = ctx.fieldType(arg.field);
@@ -383,7 +383,7 @@ function exprType(
     const pf = ctx.promptFns?.get(name);
     if (pf) return pf.ret;
     const ht = helperTypeOf(name).unwrapOr(helperTypesAll().get(name));
-    return ht ? fromZod(ht.returns as never) : null;
+    return ht ? fromZod(ht.returns) : null;
   };
 
   return typeOfAst(
@@ -522,7 +522,7 @@ function accepts(got: FieldType, want: FieldType): boolean {
  */
 function fromZod(schema: unknown): FieldType | null {
   try {
-    return fromJsonSchema(z.toJSONSchema(schema as never, { io: "output" }));
+    return fromJsonSchema(z.toJSONSchema(schema as z.core.$ZodType, { io: "output" }));
   } catch {
     return null;
   }

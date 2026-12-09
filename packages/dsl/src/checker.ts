@@ -409,7 +409,7 @@ class Checker {
             if (pt) return typeAtPath(pt, path.split(".").slice(1).join("."));
             return resolveInTable(this.env.all(), path);
           },
-          macros: this.macros as never,
+          macros: this.macros,
           promptFns: this.promptFnView(),
         },
         s.body.pos,
@@ -448,7 +448,7 @@ class Checker {
       return helperTypeOf(name)
         .map((ht) => {
           try {
-            return fromJsonSchema(zod.toJSONSchema(ht.returns as never, { io: "output" }) as unknown);
+            return fromJsonSchema(zod.toJSONSchema(ht.returns, { io: "output" }) as unknown);
           } catch {
             return null;
           }
@@ -927,7 +927,8 @@ class Checker {
         );
         return;
       }
-      const t = toField(spec.outputs[outKeys[0]!] as never);
+      const only = spec.outputs[outKeys[0]!];
+      const t = only ? toField(only) : null;
       if (t) for (const x of s.targets) this.declare(x.path, t, x.pos);
       return;
     }
@@ -946,7 +947,7 @@ class Checker {
     if (s.targets.length === 1) {
       const fields: Record<string, FieldType> = {};
       for (const key of outKeys) {
-        const t = toField(spec.outputs[key]! as never);
+        const t = toField(spec.outputs[key]!);
         if (t) fields[key] = t;
       }
       for (const t of s.targets) {
@@ -1301,7 +1302,7 @@ class Checker {
         {
           fieldType: (path) => resolveInTable(this.env.all(), path),
           aliases: t.aliases,
-          macros: this.macros as never,
+          macros: this.macros,
           promptFns: this.promptFnView(),
         },
         t.pos,
@@ -1341,7 +1342,7 @@ class Checker {
         .map((ht) => {
           try {
             return fromJsonSchema(
-              zod.toJSONSchema(ht.returns as never, { io: "output" }) as unknown,
+              zod.toJSONSchema(ht.returns, { io: "output" }) as unknown,
             );
           } catch {
             return null;
@@ -1501,12 +1502,12 @@ class Checker {
         );
         continue;
       }
-      this.verifyArgAgainst(a.value, toField(schema as never) ?? null, a.pos, `${v.fn} 的参数 ${a.name}`);
+      this.verifyArgAgainst(a.value, toField(schema) ?? null, a.pos, `${v.fn} 的参数 ${a.name}`);
     }
 
     /* 必填参数不能漏 */
     for (const [name, schema] of Object.entries(spec.inputs)) {
-      const t = toField(schema as never);
+      const t = toField(schema);
       const required = t !== null && t.nullish !== true;
       if (required && !v.args.some((a) => a.name === name)) {
         this.err(v.pos, `${v.fn} 缺少必填参数 ${name}`);
@@ -1559,7 +1560,7 @@ class Checker {
         .map((ht) => {
           try {
             return fromJsonSchema(
-              zod.toJSONSchema(ht.returns as never, { io: "output" }) as unknown,
+              zod.toJSONSchema(ht.returns, { io: "output" }) as unknown,
             );
           } catch {
             return null;

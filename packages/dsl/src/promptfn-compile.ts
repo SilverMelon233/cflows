@@ -354,7 +354,7 @@ function exprTypeInLocals(
     return helperTypeOf(name)
       .map((ht) => {
         try {
-          return fromJsonSchema(zod.toJSONSchema(ht.returns as never, { io: "output" }) as unknown);
+          return fromJsonSchema(zod.toJSONSchema(ht.returns, { io: "output" }) as unknown);
         } catch {
           return null;
         }
