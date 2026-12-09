@@ -29,7 +29,7 @@ import type { z } from "zod";
 import { err, ok, type Result } from "neverthrow";
 
 import type { NodeFailure } from "./compile.js";
-import { claimOrThrow } from "@silvermelon233/cflows-schema";
+import { claimOrThrow, type InvariantError } from "@silvermelon233/cflows-schema";
 
 /** 一个函数的完整声明。 */
 export interface FunctionSpec {
@@ -106,7 +106,7 @@ export function hasFunction(name: string): boolean {
  *
  * 只想知道「有没有」时用 `hasFunction()`，别为了布尔判断解包 Result。
  */
-export function getFunction(name: string): Result<FunctionSpec, string> {
+export function getFunction(name: string): Result<FunctionSpec, InvariantError> {
   const spec = registry.get(name);
   return spec ? ok(spec) : err(`函数未注册：${name}`);
 }

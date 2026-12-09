@@ -4,6 +4,7 @@
  * cflows 的类型系统：字段类型、条件、节点定义、类型推断（unification）。
  * 纯数据 + 纯逻辑，无运行时依赖（除 zod）。
  */
+export * from "./errors.js";
 export * from "./field-type.js";
 export * from "./field-types.js";
 export * from "./field-path.js";

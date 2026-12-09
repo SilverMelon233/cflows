@@ -56,15 +56,18 @@ export interface CompiledDeclaredFlow<Ctx> {
 export function compileDeclaredFlow<Ctx>(
   flow: DeclaredFlow<Ctx>,
   deps: BindDeps<Ctx>,
-): Result<CompiledDeclaredFlow<Ctx>, CompileError | string> {
+): Result<CompiledDeclaredFlow<Ctx>, CompileError> {
   const bound = bindNodes(flow.nodes, deps);
-  if (bound.isErr()) return err(bound.error);
+  if (bound.isErr()) return err({ flowId: flow.id, issues: [{ kind: "bind-error", message: bound.error }] });
 
   for (const n of flow.nodes) {
     if (n.kind !== "output") continue;
     for (const key of Object.keys(n.outputs)) {
       if (!key.startsWith(OUTPUT_PREFIX)) {
-        return err(`output 节点 ${n.id} 的字段 ${key} 必须以 ${OUTPUT_PREFIX} 开头`);
+        return err({
+          flowId: flow.id,
+          issues: [{ kind: "bad-output-node", node: n.id, field: key }],
+        });
       }
     }
   }
@@ -150,12 +153,12 @@ export function runDeclaredFlow<Ctx>(
 
 function compileFailure(
   id: string,
-  e: string | import("./compile.js").CompileError,
+  e: import("./compile.js").CompileError,
 ): DeclaredRunError {
   return {
     kind: "invalid-flow",
     id,
-    reason: typeof e === "string" ? e : describeCompileError(e),
+    reason: describeCompileError(e),
   };
 }
 

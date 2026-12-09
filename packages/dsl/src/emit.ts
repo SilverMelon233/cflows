@@ -31,7 +31,7 @@
  */
 
 import { err, ok, type Result } from "neverthrow";
-import type { Cond, FieldType } from "@silvermelon233/cflows-schema";
+import type { Cond, FieldType, InvariantError } from "@silvermelon233/cflows-schema";
 import type {
   AssignStmt,
   CondExpr,
@@ -424,7 +424,7 @@ function ifStmt(s: IfStmt, depth: number, ctx: EmitCtx, pad: string): string[] {
 export function emitFlow(
   file: FlowFile,
   options: EmitOptions = {},
-): Result<string, string> {
+): Result<string, InvariantError> {
   const ctx: EmitCtx = {
     indent: options.indent ?? "  ",
     comments: options.comments ?? false,
@@ -457,7 +457,7 @@ export function emitFlow(
 export function stmtRanges(
   file: FlowFile,
   options: EmitOptions = {},
-): Result<{ index: number; start: number; end: number }[], string> {
+): Result<{ index: number; start: number; end: number }[], InvariantError> {
   const ctx: EmitCtx = {
     indent: options.indent ?? "  ",
     comments: options.comments ?? false,
@@ -490,7 +490,7 @@ export function stmtPos(s: Stmt): Pos {
  *
  * 这也覆盖 `CondExpr`（`if` 的条件）：`expr()` 本就接受两者。
  */
-export function exprToSource(e: Expr | CondExpr): Result<string, string> {
+export function exprToSource(e: Expr | CondExpr): Result<string, InvariantError> {
   const ctx: EmitCtx = { indent: "  ", comments: false, errors: [] };
   const text = expr(e, 0, ctx);
   if (ctx.errors.length > 0) return err(ctx.errors.join("；"));

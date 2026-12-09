@@ -41,6 +41,7 @@
 import { exprToSource } from "./emit.js";
 import type { CondExpr, Expr, FlowFile, Stmt } from "./ast.js";
 import { err, ok, type Result } from "neverthrow";
+import type { InvariantError } from "@silvermelon233/cflows-schema";
 import { producerOf, stmtIO } from "./stmt-io.js";
 
 /** 图节点（前端直接渲染）。 */
@@ -404,7 +405,7 @@ export function astToGraph(
     /** 把正文切成带类型标注的片段（前端渲染标签用）。 */
     readonly segmentsOf?: (body: string) => readonly import("./prompt-segments.js").PromptSegment[];
   },
-): Result<AstGraph, string> {
+): Result<AstGraph, InvariantError> {
   /** 包内全部 prompt 文件（供「选择使用哪个文件」）。 */
   const allPromptFiles = (): readonly string[] => ctx?.promptFiles ?? [];
   /** 这段正文来自哪个文件；找不到返回空串。 */

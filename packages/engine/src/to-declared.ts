@@ -25,6 +25,7 @@
  */
 
 import { err, ok, type Result } from "neverthrow";
+import type { InvariantError } from "@silvermelon233/cflows-schema";
 
 import type { StoredFlow } from "./store.js";
 import { buildNodes } from "./materialize.js";
@@ -37,7 +38,7 @@ export function toDeclared(
 ): Result<DeclaredFlow<unknown> & {
   /** 全字段类型表 —— `runDeclaredFlow` / `compileFlow` 需要它做权威判定。 */
   readonly fieldTypes: ReadonlyMap<string, import("@silvermelon233/cflows-schema").FieldType>;
-}, string> {
+}, InvariantError> {
   /*
    * 用 buildNodes（收集类型 → 物化），不要直接 materialize ——
    * 后者拿不到字段类型表时，prompt 的输入类型推不出来。

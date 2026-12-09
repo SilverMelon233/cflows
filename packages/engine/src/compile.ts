@@ -305,7 +305,11 @@ export type CompileIssue =
    * 根本想不到是自己引用了自己。
    */
   | { readonly kind: "self-cycle"; readonly node: string; readonly field: string }
-  | { readonly kind: "unknown-expose"; readonly field: string };
+  | { readonly kind: "unknown-expose"; readonly field: string }
+  /** output 节点的字段名没有以 `output.` 开头。 */
+  | { readonly kind: "bad-output-node"; readonly node: string; readonly field: string }
+  /** 节点绑定依赖失败（宿主注入缺项等内部错误）。 */
+  | { readonly kind: "bind-error"; readonly message: string };
 
 export function describeCompileError(e: CompileError): string {
   const lines = e.issues.map((i) => {
@@ -418,6 +422,15 @@ export function describeCompileError(e: CompileError): string {
 
       case "unknown-expose":
         return `暴露了不存在的字段：${i.field}`;
+
+      case "bad-output-node":
+        return [
+          `output 节点 ${i.node} 的字段 ${i.field} 必须以 output. 开头`,
+          `    → output 节点只能写响应字段（output.*）。`,
+        ].join("\n");
+
+      case "bind-error":
+        return i.message;
     }
   });
 

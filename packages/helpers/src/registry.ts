@@ -1,4 +1,4 @@
-import { claimOrThrow } from "@silvermelon233/cflows-schema";
+import { claimOrThrow, type InvariantError } from "@silvermelon233/cflows-schema";
 import { err, ok, type Result } from "neverthrow";
 
 
@@ -110,7 +110,7 @@ const helperTypes = new Map<string, HelperTypes>();
  *
  * 只想知道「有没有」时用 `hasHelper()`，别为了布尔判断解包。
  */
-export function helperTypeOf(name: string): Result<HelperTypes, string> {
+export function helperTypeOf(name: string): Result<HelperTypes, InvariantError> {
   const t = helperTypes.get(name);
   return t ? ok(t) : err(`helper 未注册：${name}`);
 }
@@ -144,7 +144,7 @@ export function listHelpers(): RegisteredHelper[] {
 }
 
 /** 取一个 helper 的完整信息。 */
-export function getHelper(name: string): Result<RegisteredHelper, string> {
+export function getHelper(name: string): Result<RegisteredHelper, InvariantError> {
   const fn = helperRegistry.get(name);
   const types = helperTypes.get(name);
   if (!fn || !types) return err(`helper 未注册：${name}`);
@@ -158,7 +158,7 @@ export function getHelper(name: string): Result<RegisteredHelper, string> {
  *
  * 参数类型名由 zod schema 粗粒度推断（只区分大类），够用于提示。
  */
-export function helperSignature(name: string): Result<string, string> {
+export function helperSignature(name: string): Result<string, InvariantError> {
   const r = getHelper(name);
   if (r.isErr()) return err(r.error);
   const h = r.value;

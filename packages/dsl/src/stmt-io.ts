@@ -33,6 +33,7 @@
  */
 
 import { err, ok, type Result } from "neverthrow";
+import type { InvariantError } from "@silvermelon233/cflows-schema";
 import type { Expr, Stmt } from "./ast.js";
 import { templateFieldRefs } from "./template-refs.js";
 
@@ -52,7 +53,7 @@ function isLocal(name: string): boolean {
 function collectFields(
   e: Expr | { kind: string },
   out: Set<string>,
-): Result<void, string> {
+): Result<void, InvariantError> {
   const anyE = e as unknown as Record<string, unknown>;
 
   /**
@@ -61,7 +62,7 @@ function collectFields(
    * 写成局部函数是因为下面十几种节点都是「遍历几个子节点」的同一形状，
    * 逐个写 `if (r.isErr()) return r` 会让分支淹没在样板里。
    */
-  const each = (children: readonly unknown[]): Result<void, string> => {
+  const each = (children: readonly unknown[]): Result<void, InvariantError> => {
     for (const c of children) {
       const r = collectFields(c as Expr, out);
       if (r.isErr()) return err(r.error);
@@ -183,7 +184,7 @@ function collectFields(
 }
 
 /** 一条语句读了什么、写了什么。 */
-export function stmtIO(s: Stmt): Result<StmtIO, string> {
+export function stmtIO(s: Stmt): Result<StmtIO, InvariantError> {
   if (s.kind !== "assign") return ok({ reads: [], writes: [] });
 
   const reads = new Set<string>();

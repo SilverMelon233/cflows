@@ -8,7 +8,7 @@
  * 闭包进去就只能服务第一个请求（trace 会静默丢失）。
  */
 
-import { NodeKind } from "@silvermelon233/cflows-schema";
+import { NodeKind, type InvariantError } from "@silvermelon233/cflows-schema";
 import { err, ok, type Result } from "neverthrow";
 import type { z } from "zod";
 
@@ -213,7 +213,7 @@ export interface BindDeps<Ctx> {
 export function bindNode<Ctx>(
   node: AnyNode<Ctx>,
   deps: BindDeps<Ctx>,
-): Result<NodeDef<Ctx>, string> {
+): Result<NodeDef<Ctx>, InvariantError> {
   if (node.kind === NodeKind.Llm) {
     if (node.mode === "object" && !node.schema) {
       return err(`llm 节点 ${node.id} 是 object 模式但没有 schema`);
@@ -277,7 +277,7 @@ export function bindNode<Ctx>(
 export function bindNodes<Ctx>(
   nodes: readonly AnyNode<Ctx>[],
   deps: BindDeps<Ctx>,
-): Result<NodeDef<Ctx>[], string> {
+): Result<NodeDef<Ctx>[], InvariantError> {
   const out: NodeDef<Ctx>[] = [];
   for (const n of nodes) {
     const r = bindNode(n, deps);
