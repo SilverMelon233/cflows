@@ -712,7 +712,9 @@ export class TypeEnv {
     const ref = resolveFieldRef(field, (k) => this.fields.has(k));
     const root = this.fields.get(ref.key);
     if (!root) return null;
-    return narrowDerived(derivedAtPath(root, ref.rest.join(".")) ?? root);
+    /* 下钻失败（路径不存在）→ null，**不能回退到根类型**（那会把 x.nope 当成 x） */
+    const drilled = derivedAtPath(root, ref.rest.join("."));
+    return drilled ? narrowDerived(drilled) : null;
   }
 }
 
