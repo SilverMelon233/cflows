@@ -56,7 +56,6 @@ import type {
   FlowFile,
   IfStmt,
   Stmt,
-  TypeExpr,
 } from "./ast.js";
 import type { CheckResult } from "./checker.js";
 
@@ -376,8 +375,8 @@ class Lowerer {
 
     /* llm.object */
     if (v.fn === "llm.object") {
-      const ret = v.args.find((a) => a.name === "returns");
-      const t = ret?.value as unknown as TypeExpr | undefined;
+      const ret = v.returns;
+      const t = ret?.type;
       this.nodes.push({
         kind: "llm",
         id: this.ids.alloc("llm", first),

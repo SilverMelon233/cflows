@@ -740,13 +740,10 @@ class FlowParser extends EmbeddedActionsParser {
     const nameTok = this.CONSUME(IdentTok);
     this.CONSUME(AssignTok);
     /*
-     * `returns=` 的参数是**类型**（`{tags: [str]}`），不是值 —— 走 typeExpr。
-     * 其余参数是普通表达式。
+     * 普通关键字参数是**值表达式**。`returns=` 不经过这里 —— 它是类型，
+     * 由 `callExpr` 单独解析进 `CallExpr.returns`（见那里的注释）。
      */
-    const value =
-      nameTok.image === "returns"
-        ? (this.subTyped<TypeExpr>(this.typeExpr) as unknown as Expr)
-        : this.subTyped<Expr>(this.expr);
+    const value = this.subTyped<Expr>(this.expr);
     return { name: nameTok.image, value, pos: posOf(nameTok) };
   });
 
@@ -870,24 +867,38 @@ class FlowParser extends EmbeddedActionsParser {
        */
       this.CONSUME(LParenTok);
       const args: { name: string; value: Expr; pos: Pos }[] = [];
+      let returns: { type: TypeExpr; pos: Pos } | undefined;
       let positional = 0;
-      const readArg = (): { name: string; value: Expr; pos: Pos } => {
+      const readArg = (): void => {
+        /* `returns =` → 类型表达式，存进 CallExpr.returns（不进 args） */
+        if (
+          isPunct(this.LA(1), "Identifier") &&
+          (this.LA(1) as { image?: string }).image === "returns" &&
+          isPunct(this.LA(2), "Assign")
+        ) {
+          const at = posOf(this.LA(1));
+          this.CONSUME(IdentTok);
+          this.CONSUME(AssignTok);
+          returns = { type: this.subTyped<TypeExpr>(this.typeExpr), pos: at };
+          return;
+        }
         /* `name =` → 关键字参数 */
         if (isPunct(this.LA(1), "Identifier") && isPunct(this.LA(2), "Assign")) {
-          return this.subTyped<{ name: string; value: Expr; pos: Pos }>(this.kwArg);
+          args.push(this.subTyped<{ name: string; value: Expr; pos: Pos }>(this.kwArg));
+          return;
         }
         /* 否则是位置参数 */
         const at = posOf(this.LA(1));
         const value = this.subTyped<Expr>(this.expr);
-        return { name: String(positional++), value, pos: at };
+        args.push({ name: String(positional++), value, pos: at });
       };
 
       if (!isPunct(this.LA(1), "RParen")) {
-        args.push(readArg());
+        readArg();
         while (isPunct(this.LA(1), "Comma")) {
           this.CONSUME(CommaTok);
           if (isPunct(this.LA(1), "RParen")) break;
-          args.push(readArg());
+          readArg();
         }
       }
       this.CONSUME(RParenTok);
@@ -919,6 +930,7 @@ class FlowParser extends EmbeddedActionsParser {
         kind: "call",
         fn: name,
         args,
+        ...(returns !== undefined ? { returns } : {}),
         ...(project !== undefined ? { project } : {}),
         nonNull,
         pos: posOf(start),

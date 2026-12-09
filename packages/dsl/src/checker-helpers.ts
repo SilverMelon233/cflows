@@ -52,11 +52,7 @@ export function collectWorkers(e: Expr, out: WorkerCall[] = []): WorkerCall[] {
       if (!isBuiltin && !isHelper && (isRegistered || e.fn.startsWith("llm."))) {
         out.push({ name: e.fn, pos: e.pos });
       }
-      for (const a of e.args) {
-        /* `returns=` 是**类型表达式**，不是值 —— 别递归进去 */
-        if (a.name === "returns") continue;
-        collectWorkers(a.value, out);
-      }
+      for (const a of e.args) collectWorkers(a.value, out);
       return out;
     }
 

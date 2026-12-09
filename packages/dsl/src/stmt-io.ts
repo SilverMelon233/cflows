@@ -34,7 +34,7 @@
 
 import { err, ok, type Result } from "neverthrow";
 import type { InvariantError } from "@silvermelon233/cflows-schema";
-import type { Expr, Stmt } from "./ast.js";
+import type { Expr, FieldRef, Stmt } from "./ast.js";
 import { templateFieldRefs } from "./template-refs.js";
 
 /** 一条语句的读写集合。 */
@@ -49,22 +49,22 @@ function isLocal(name: string): boolean {
   return name.startsWith("__");
 }
 
-/** 从一个表达式里收集字段引用。 */
-function collectFields(
-  e: Expr | { kind: string },
-  out: Set<string>,
-): Result<void, InvariantError> {
-  const anyE = e as unknown as Record<string, unknown>;
+/** `Array.isArray` 不把 `readonly T[]` 收窄，自己写一个。 */
+function isExprArray(r: readonly Expr[] | FieldRef): r is readonly Expr[] {
+  return Array.isArray(r);
+}
 
+/** 从一个表达式里收集字段引用（类型安全，穷尽 Expr 各 kind）。 */
+function collectFields(e: Expr, out: Set<string>): Result<void, InvariantError> {
   /**
    * 批量收集子表达式 —— 任一个失败就把错误往上抛。
    *
    * 写成局部函数是因为下面十几种节点都是「遍历几个子节点」的同一形状，
    * 逐个写 `if (r.isErr()) return r` 会让分支淹没在样板里。
    */
-  const each = (children: readonly unknown[]): Result<void, InvariantError> => {
+  const each = (children: readonly Expr[]): Result<void, InvariantError> => {
     for (const c of children) {
-      const r = collectFields(c as Expr, out);
+      const r = collectFields(c, out);
       if (r.isErr()) return err(r.error);
     }
     return ok(undefined);
@@ -83,91 +83,67 @@ function collectFields(
     case "null":
       return ok(undefined);
 
-    case "slice":
-      return collectFields(anyE["target"] as Expr, out);
-
-    case "field": {
-      const p = anyE["path"];
-      if (typeof p !== "string") {
-        return err(`field 节点没有 path（kind=field）`);
-      }
-      if (!isLocal(p)) out.add(p);
+    case "field":
+      if (!isLocal(e.path)) out.add(e.path);
       return ok(undefined);
-    }
 
-    case "template": {
+    case "template":
       /*
        * prompt 正文：用 `templateFieldRefs` 解析 `${...}` 里的字段。
-       *
        * 它返回的是**模板里出现过的路径**，可能带局部变量（`__f.title`），
        * 这里按前缀过滤掉。
        */
-      const body = anyE["body"];
-      if (typeof body !== "string") {
-        return err(`template 节点没有 body（kind=template）`);
-      }
-      for (const f of templateFieldRefs(body)) {
+      for (const f of templateFieldRefs(e.body)) {
         if (!isLocal(f)) out.add(f);
       }
       return ok(undefined);
-    }
 
-    case "call": {
-      /*
-       * `llm.object(returns={...})` 的 `returns` 是**类型语法**，不是值表达式 ——
-       * 它在 AST 里长得像 object，但 `fields` 的结构不同，当值遍历会报
-       * 「fields is not iterable」。
-       *
-       * 类型声明里没有字段依赖，直接跳过。
-       */
-      const args = anyE["args"] as readonly { name: string; value: Expr }[] | undefined;
-      if (!args) {
-        return err(`call 节点没有 args（fn=${String(anyE["fn"])}）`);
-      }
-      return each(args.filter((a) => a.name !== "returns").map((a) => a.value));
-    }
+    case "call":
+      /* `returns=` 是类型声明（在 e.returns 上），不在 args 里，无需遍历 */
+      return each(e.args.map((a) => a.value));
 
     case "arith":
-    case "compare":
     case "concat":
-      return each([anyE["left"], anyE["right"]]);
+    case "compare":
+      return each([e.left, e.right]);
 
     case "and":
     case "or":
-      return each((anyE["items"] as readonly Expr[] | undefined) ?? []);
+      return each(e.items);
 
     case "not":
-      return collectFields(anyE["expr"] as Expr, out);
+      return collectFields(e.inner, out);
 
     case "array":
-      return each((anyE["items"] as readonly Expr[] | undefined) ?? []);
+      return each(e.items);
 
-    case "object": {
-      const fields = anyE["fields"] as readonly { value: Expr }[] | undefined;
-      if (!fields) return err(`object 节点没有 fields（kind=object）`);
-      return each(fields.map((f) => f.value));
-    }
+    case "object":
+      return each(e.fields.map((f) => f.value));
 
     case "index":
-      return each([anyE["target"], anyE["index"]]);
+      return each([e.target, e.index]);
+
+    case "slice":
+      return each([
+        e.target,
+        ...(e.start ? [e.start] : []),
+        ...(e.end ? [e.end] : []),
+      ]);
 
     case "attr":
       /* `a.b` 若整体是字段会走 field 分支；这里处理「在表达式结果上取字段」 */
-      return collectFields(anyE["target"] as Expr, out);
+      return collectFields(e.target, out);
 
-    case "elementOf": {
-      const left = collectFields(anyE["left"] as Expr, out);
-      if (left.isErr()) return err(left.error);
-      const right = anyE["right"];
+    case "elementOf":
       /* `right` 可能是字面量元组（数组）或容器字段（FieldRef） */
-      return Array.isArray(right) ? each(right) : collectFields(right as Expr, out);
-    }
+      return isExprArray(e.right)
+        ? each(e.right)
+        : collectFields(e.right, out);
 
     case "isEmpty":
-      /* 一元算子：只有 left */
-      return collectFields(anyE["left"] as Expr, out);
+      return collectFields(e.left, out);
 
-    default:
+    default: {
       /*
        * **不兜底。**
        *
@@ -176,10 +152,13 @@ function collectFields(
        *
        * 所以返回错误，让调用方把「画不出图」的原因显示出来。
        */
+      const _never: never = e;
+      const kind = (_never as { kind?: string }).kind;
       return err(
-        `未处理的表达式 kind "${e.kind}" —— ` +
+        `未处理的表达式 kind "${kind}" —— ` +
           `字段依赖会因此缺失。请在 stmt-io.ts 的 collectFields 里补上它的分支。`,
       );
+    }
   }
 }
 

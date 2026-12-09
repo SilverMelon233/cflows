@@ -38,7 +38,7 @@
  * `helper` 定义不画（纯声明，不产生节点）。
  */
 
-import { exprToSource } from "./emit.js";
+import { exprToSource, typeToSrc } from "./emit.js";
 import type { CondExpr, Expr, FlowFile, Stmt } from "./ast.js";
 import { err, ok, type Result } from "neverthrow";
 import type { InvariantError } from "@silvermelon233/cflows-schema";
@@ -522,7 +522,7 @@ export function astToGraph(
             ...(ctx?.segmentsOf ? { segments: ctx.segmentsOf(tpl.body) } : {}),
           };
         } else if (c.kind === "llm") {
-          const call = s.value as { fn: string; args: readonly { name: string; value: unknown }[] };
+          const call = s.value as { fn: string; args: readonly { name: string; value: unknown }[]; returns?: { type: import("@silvermelon233/cflows-schema").FieldType; pos: unknown } };
           const argText = (name: string): string => {
             const a = call.args.find((x) => x.name === name);
             return a ? literalText(a.value) : "";
@@ -538,7 +538,7 @@ export function astToGraph(
             const items = (a?.value as { items?: { value?: number }[] } | undefined)?.items;
             return items ? items.map((i) => String(i.value ?? "")).join(", ") : "";
           };
-          const ret = call.args.find((x) => x.name === "returns");
+          const ret = call.returns;
           content = {
             target: targetText,
             targetIsOutput,
@@ -548,7 +548,7 @@ export function astToGraph(
             fallbackModel: argText("fallbackModel"),
             maxAttempts: numArg("maxAttempts"),
             backoffMs: arrArg("backoffMs"),
-            ...(ret ? { returns: src(ret.value as Expr) } : {}),
+            ...(ret ? { returns: typeToSrc(ret.type) } : {}),
             profiles: [...profileNames],
           };
         } else if (c.kind === "fail") {

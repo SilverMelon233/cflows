@@ -849,7 +849,7 @@ class Checker {
      * 必须在 getFunction 之前处理，否则会报「未注册的函数」。
      */
     if (v.fn === "llm.object") {
-      const ret = v.args.find((a) => a.name === "returns");
+      const ret = v.returns;
       const ns = s.targets[0];
       if (!ns) {
         this.err(v.pos, "llm.object 必须赋给一个字段（作为命名空间）");
@@ -859,7 +859,7 @@ class Checker {
         this.err(v.pos, "llm.object 缺少 returns= 参数", "用它声明输出的字段形状。");
         return;
       }
-      this.declareObjectNs(ns.path, ret.value as unknown as TypeExpr, ret.pos);
+      this.declareObjectNs(ns.path, ret.type, ret.pos);
       return;
     }
 
@@ -1429,7 +1429,6 @@ class Checker {
      */
     if (v.fn.startsWith("llm.")) {
       for (const a of v.args) {
-        if (a.name === "returns") continue; /* 类型表达式，不是值 */
         if (LLM_SLOT_ARGS.has(a.name)) {
           this.verifyExpr(a.value);
           continue;

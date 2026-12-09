@@ -31,7 +31,7 @@
  * 的源码未必是作者想要的写法。
  */
 
-import type { CondExpr, Expr, FlowFile, IfStmt, Stmt } from "./ast.js";
+import type { CondExpr, FlowFile, IfStmt, Stmt, TypeExpr } from "./ast.js";
 import { emitFlow } from "./emit.js";
 import { parseExprCode, parseFlow } from "./parser.js";
 import type { EmitOptions } from "./emit.js";
@@ -368,7 +368,6 @@ function setLlm(
       : name === "fallbackModel" ? op.fallbackModel
       : name === "maxAttempts" ? op.maxAttempts
       : name === "backoffMs" ? op.backoffMs
-      : name === "returns" ? op.returns
       : undefined;
     /* undefined 保留原参数；空串删除 */
     return next === undefined || next !== "";
@@ -378,12 +377,6 @@ function setLlm(
   const pos = call.pos;
 
   const makeArg = (name: string, text: string) => {
-    /* `returns` 是类型语法，走 parseType；其余是值表达式 */
-    if (name === "returns") {
-      const t = parseTypeExpr(text);
-      if (!t) return null;
-      return { name, value: t, pos: existing.get(name)?.pos ?? pos };
-    }
     if (name === "backoffMs") {
       const nums = text
         .split(",")
@@ -422,7 +415,6 @@ function setLlm(
     fallbackModel: op.fallbackModel,
     maxAttempts: op.maxAttempts,
     backoffMs: op.backoffMs,
-    returns: op.returns,
   };
 
   const args: (typeof call.args)[number][] = [];
@@ -451,15 +443,41 @@ function setLlm(
     args.push(made);
   }
 
+  /*
+   * `returns` 单独处理（它是类型，不在 args 里）：
+   *   undefined = 不动；"" = 删除；其它 = 解析成 TypeExpr 后设上。
+   */
+  let nextReturns: { type: import("./ast.js").TypeExpr; pos: import("./ast.js").Pos } | undefined =
+    call.returns;
+  if (op.returns !== undefined) {
+    if (op.returns === "") {
+      nextReturns = undefined;
+    } else {
+      const t = parseTypeExpr(op.returns);
+      if (!t) {
+        return { stmt: op.stmt, message: `returns 的值不合法：${op.returns}` };
+      }
+      nextReturns = { type: t, pos: call.returns?.pos ?? call.pos };
+    }
+  }
+
   return rewrite(file, path, (s) =>
     s.kind === "assign" && s.value.kind === "call"
-      ? { ...s, value: { ...s.value, fn, args } }
+      ? {
+          ...s,
+          value: {
+            ...s.value,
+            fn,
+            args,
+            ...(nextReturns !== undefined ? { returns: nextReturns } : {}),
+          },
+        }
       : s,
   );
 }
 
 /** 把 `{a: str}` 这种类型语法解析成 AST 的类型表达式。 */
-function parseTypeExpr(text: string): Expr | null {
+function parseTypeExpr(text: string): TypeExpr | null {
   /*
    * 类型语法没法单独 parse —— 借一条假语句 `x = f(returns=...)` 解出来。
    * 解析失败返回 null，由 `setLlm` 转成 PatchError（业务层不抛）。
@@ -469,7 +487,7 @@ function parseTypeExpr(text: string): Expr | null {
   if (r.isErr()) return null;
   const st = r.value.stmts[0];
   if (st?.kind !== "assign" || st.value.kind !== "call") return null;
-  return st.value.args.find((a) => a.name === "returns")?.value ?? null;
+  return st.value.returns?.type ?? null;
 }
 
 /** 把赋值语句的右侧换成新表达式。 */

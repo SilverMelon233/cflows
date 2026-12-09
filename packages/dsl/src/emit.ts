@@ -159,32 +159,21 @@ function exprPrec(e: Expr | CondExpr, ctx: EmitCtx): { text: string; prec: numbe
         prec: PREC.atom,
       };
 
-    case "object": {
+    case "object":
       /*
-       * 有两种「object」，判别靠 `fields` 的形状：
+       * `object` 字面量在 AST 里字段恒为数组（`ObjectLit.fields`）。
        *
-       *   表达式字面量   fields 是 **数组**  [{key, value}]
-       *   类型表达式     fields 是 **Record** {k: FieldType}
-       *
-       * 后者出现在 `llm.object(returns={...})` 里 —— parser 把类型语法
-       * 原样塞进了 `Expr` 的位置（`as unknown` 绕过类型检查）。
+       * 早先还有一支「类型表达式形态」（fields 是 Record）—— 那是
+       * `llm.object(returns={...})` 把类型塞进 Expr 位置留下的历史包袱。
+       * 现在 `returns` 走 `CallExpr.returns`，`expr()` 不再收到类型对象，
+       * 那一支是死代码，已删。
        */
-      if (Array.isArray(e.fields)) {
-        return {
-          text: `{${(e.fields as readonly { key: string; value: Expr }[])
-            .map((f) => `${f.key}: ${expr(f.value, 0, ctx)}`)
-            .join(", ")}}`,
-          prec: PREC.atom,
-        };
-      }
-      /* 类型表达式形态 */
       return {
-        text: `{${Object.entries(e.fields as unknown as Record<string, FieldType>)
-          .map(([k, v]) => `${k}: ${typeToSrc(v)}`)
+        text: `{${e.fields
+          .map((f) => `${f.key}: ${expr(f.value, 0, ctx)}`)
           .join(", ")}}`,
         prec: PREC.atom,
       };
-    }
 
     case "field":
       return { text: `${e.path}${e.nonNull ? "!" : ""}`, prec: PREC.atom };
@@ -197,11 +186,11 @@ function exprPrec(e: Expr | CondExpr, ctx: EmitCtx): { text: string; prec: numbe
        *   name 是纯数字 → 位置参数，只写值
        *   否则           → `name=value`
        */
-      const args = e.args.map((a) => {
-        /* `returns=` 的值是**类型语法**，不是值表达式 */
-        if (a.name === "returns") return `returns=${typeExprSrc(a.value)}`;
-        return /^\d+$/.test(a.name) ? expr(a.value, 0, ctx) : `${a.name}=${expr(a.value, 0, ctx)}`;
-      });
+      const args = e.args.map((a) =>
+        /^\d+$/.test(a.name) ? expr(a.value, 0, ctx) : `${a.name}=${expr(a.value, 0, ctx)}`,
+      );
+      /* `returns=` 是类型语法，单独拼在最前（与源书写习惯一致） */
+      if (e.returns) args.unshift(`returns=${typeToSrc(e.returns.type)}`);
       const call = `${e.fn}(${args.join(", ")})`;
       const proj = e.project !== undefined ? `.${e.project}` : "";
       const bang = e.nonNull ? "!" : "";
@@ -601,43 +590,3 @@ export function typeToSrc(t: FieldType): string {
   return t.nullish ? `${base}?` : base;
 }
 
-/**
- * `returns=` 的值 → 源码。
- *
- * parser 把类型语法塞进了 `Expr` 位置，所以入口处要按形状分派：
- * 字面量形态（`string` / `number` / …）是表达式；`kind:"object"` 且
- * `fields` 是 Record 的是类型。
- */
-function typeExprSrc(v: unknown): string {
-  const e = v as { kind?: string; fields?: unknown; items?: unknown; value?: unknown };
-  if (!e || typeof e !== "object") return "str";
-
-  /*
-   * 可空性：parser 把 `[...]?` 解析成 `{kind:"array", items, nullish:true}`。
-   * 漏掉它，生成的源码就少一个 `?` —— 类型从「可空数组」变「非空数组」，
-   * 语义变了（实测在 scene_message_gen 上抓到）。
-   */
-  const nullish = (e as { nullish?: boolean }).nullish === true ? "?" : "";
-
-  if (e.kind === "array") {
-    return `[${typeExprSrc(e.items)}]${nullish}`;
-  }
-  if (e.kind === "object") {
-    const fields = e.fields;
-    if (Array.isArray(fields)) {
-      return `{${(fields as { key: string; value: unknown }[])
-        .map((f) => `${f.key}: ${typeExprSrc(f.value)}`)
-        .join(", ")}}`;
-    }
-    return `{${Object.entries(fields as Record<string, unknown>)
-      .map(([k, val]) => `${k}: ${typeExprSrc(val)}`)
-      .join(", ")}}${nullish}`;
-  }
-  /* 标量类型名（含 `?`） */
-  const name = (e as { kind?: string }).kind;
-  if (name === "str" || name === "int" || name === "float" || name === "bool") {
-    return `${name}${nullish}`;
-  }
-  /* 其余按完整 FieldType 处理（enum 等） */
-  return typeToSrc(e as unknown as FieldType);
-}

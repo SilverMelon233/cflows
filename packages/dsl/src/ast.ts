@@ -237,6 +237,16 @@ export interface CallExpr extends Node {
   /** 关键字参数：`kb.search(tags=..., history=...)`。 */
   readonly args: readonly { readonly name: string; readonly value: Expr; readonly pos: Pos }[];
   /**
+   * **`returns=` 的类型表达式**（`llm.object(returns={...})`）。
+   *
+   * 它**不放进 `args`** —— `args` 全是值表达式（`Expr`），而 `returns` 是
+   * 类型（`TypeExpr` = `FieldType`）。早先把它硬塞进 `args` 里再用
+   * `as Expr` 蒙混，导致「值」和「类型」在同一字段混住，读写两端都要 cast。
+   *
+   * 现在单列：`args` 纯值，`returns` 纯类型 + 它自己的 pos（报错要定位）。
+   */
+  readonly returns?: { readonly type: TypeExpr; readonly pos: Pos };
+  /**
    * 取字段：`helper(x).field` —— **只适用于 helper，且只允许一层**。
    *
    * ## 为什么函数调用不许写投影
