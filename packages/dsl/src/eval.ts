@@ -31,6 +31,7 @@
 import { getBuiltinFn } from "@silvermelon233/cflows-schema";
 import { helperMap } from "@silvermelon233/cflows-helpers";
 import { parseExprCode } from "./parser.js";
+import { getArrayFn } from "./array-fns.js";
 import { isBoolExpr, type CondExpr, type Expr } from "./ast.js";
 
 /* ══════════════ 作用域 ══════════════ */
@@ -40,6 +41,12 @@ export type EvalScope = Readonly<Record<string, unknown>>;
 
 /** 字段读取器：给完整路径，返回 world 里的值。 */
 export type FieldReader = (path: string) => unknown;
+
+/**
+ * 数组函数在求值每个元素时，把当前元素绑到 scope 的这个**保留键**上，
+ * `ProjExpr`（`.field`）从这里读。用不可达名字避免与用户变量冲突。
+ */
+export const ELEM_SCOPE_KEY = "__cflows_elem__";
 
 /* ══════════════ 值表达式 ══════════════ */
 
@@ -65,6 +72,13 @@ export function evalValue(e: Expr | CondExpr, scope: EvalScope, read: FieldReade
 
     case "field":
       return evalField(e.path, scope, read);
+
+    case "proj": {
+      /* `.field` —— 当前元素（数组函数绑到 scope 的保留键）取该字段 */
+      const elem = scope[ELEM_SCOPE_KEY];
+      if (elem === null || elem === undefined || typeof elem !== "object") return undefined;
+      return (elem as Record<string, unknown>)[e.field] ?? null;
+    }
 
     case "call":
       return evalCall(e, scope, read);
@@ -417,6 +431,10 @@ function evalCall(e: Extract<Expr, { kind: "call" }>, scope: EvalScope, read: Fi
     .sort((a, b) => Number(a.name) - Number(b.name))
     .map((a) => evalValue(a.value, scope, read));
 
+  /* **数组高阶函数**优先（map/filter/sortBy/count/findFirst）——
+   * 它们要对每个元素重新求值子表达式，不能走「先求值实参」的普通路径 */
+  if (getArrayFn(e.fn)) return evalArrayFn(e, scope, read);
+
   /* **内建函数**优先（`len` / `subsetOf`）—— 不走 helper 注册表 */
   const builtin = getBuiltinFn(e.fn);
   if (builtin) return builtin.eval(args);
@@ -434,6 +452,63 @@ function evalCall(e: Extract<Expr, { kind: "call" }>, scope: EvalScope, read: Fi
     return out === null || out === undefined ? undefined : (out as Record<string, unknown>)[e.project];
   }
   return out;
+}
+
+/**
+ * 数组高阶函数求值。
+ *
+ * 第 0 参是数组；第 1 参是「谓词 / 投影」表达式，对**每个元素**重新求值
+ * —— 求值时把元素绑到 `scope[ELEM_SCOPE_KEY]`，`.field` 从这里取。
+ */
+function evalArrayFn(
+  e: Extract<Expr, { kind: "call" }>,
+  scope: EvalScope,
+  read: FieldReader,
+): unknown {
+  /* 按位置取第 0、1 个实参（数组函数都是两个位置参数） */
+  const sorted = [...e.args].sort((a, b) => Number(a.name) - Number(b.name));
+  const arrExpr = sorted[0]?.value;
+  const subExpr = sorted[1]?.value;
+  const arr = arrExpr ? evalValue(arrExpr, scope, read) : undefined;
+  if (!Array.isArray(arr) || !subExpr) return undefined;
+
+  /* 对每个元素：绑到保留键后求值子表达式 */
+  const withElem = (el: unknown, fn: (scope: EvalScope) => unknown): unknown => {
+    const inner = { ...scope, [ELEM_SCOPE_KEY]: el };
+    return fn(inner);
+  };
+  const evalSub = (el: unknown): unknown => withElem(el, (s) => evalValue(subExpr, s, read));
+  /** 谓词真值：与模板 `if` 一致，只认 `=== true` */
+  const pred = (el: unknown): boolean => withElem(el, (s) => evalCondAst(subExpr as never, s, read)) === true;
+
+  switch (e.fn) {
+    case "map":
+      return arr.map((el) => evalSub(el));
+    case "filter":
+      return arr.filter((el) => pred(el));
+    case "count":
+      return arr.filter((el) => pred(el)).length;
+    case "findFirst":
+      return arr.find((el) => pred(el)) ?? null;
+    case "sortBy": {
+      /*
+       * 按 `.field` 的值排序。取每个元素的键，用「两键比较」排序：
+       * 都是数字 → 数值比；都是字符串 → 字典序；其余保持原序（稳定）。
+       */
+      const keyed = arr.map((el) => ({ el, key: evalSub(el) }));
+      keyed.sort((a, b) => compareKeys(a.key, b.key));
+      return keyed.map((x) => x.el);
+    }
+    default:
+      return undefined;
+  }
+}
+
+/** 排序键比较：数字/字符串可比；其它视为相等（保持稳定）。 */
+function compareKeys(a: unknown, b: unknown): number {
+  if (typeof a === "number" && typeof b === "number") return a - b;
+  if (typeof a === "string" && typeof b === "string") return a < b ? -1 : a > b ? 1 : 0;
+  return 0;
 }
 
 /** 解析 + 求值一段代码（给 `renderTemplate` 的 `evalExpr` 用）。 */

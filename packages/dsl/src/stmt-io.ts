@@ -87,6 +87,10 @@ function collectFields(e: Expr, out: Set<string>): Result<void, InvariantError> 
       if (!isLocal(e.path)) out.add(e.path);
       return ok(undefined);
 
+    case "proj":
+      /* `.field` 是元素相对投影，不是 world 字段 —— 无字段依赖 */
+      return ok(undefined);
+
     case "template":
       /*
        * prompt 正文：用 `templateFieldRefs` 解析 `${...}` 里的字段。

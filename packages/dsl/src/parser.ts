@@ -25,6 +25,7 @@ import { err, ok, type Result } from "neverthrow";
 import { fatal, type Failure } from "./failure.js";
 
 import { allTokens, isKw, isPunct } from "./lexer.js";
+import { getArrayFn } from "./array-fns.js";
 import type {
   AssignStmt,
   CondExpr,
@@ -534,6 +535,17 @@ class FlowParser extends EmbeddedActionsParser {
     if (isKw(tok, "false")) { this.CONSUME2(IdentTok); return { kind: "bool", value: false, pos: p }; }
     if (isKw(tok, "null")) { this.CONSUME3(IdentTok); return { kind: "null", pos: p }; }
 
+    /*
+     * `.field` —— **元素相对投影**（数组函数的参数里用）。
+     * 如 `sortBy(plans, .startTime)` 的 `.startTime`。
+     * 只在数组函数的参数语境合法，checker 负责拦截裸用。
+     */
+    if (isPunct(tok, "Dot") && isPunct(this.LA(2), "Identifier")) {
+      this.CONSUME(DotTok);
+      const seg = this.CONSUME(IdentTok);
+      return { kind: "proj", field: seg.image, pos: p };
+    }
+
     if (isPunct(tok, "StringLiteral")) {
       this.CONSUME(StringLiteralTok);
       return { kind: "string", value: unescapeString(tok.image), pos: p };
@@ -869,6 +881,8 @@ class FlowParser extends EmbeddedActionsParser {
       const args: { name: string; value: Expr; pos: Pos }[] = [];
       let returns: { type: TypeExpr; pos: Pos } | undefined;
       let positional = 0;
+      /* 数组高阶函数：谓词参数按 condExpr 解析 */
+      const isArrayFnArg = getArrayFn(name) !== undefined;
       const readArg = (): void => {
         /* `returns =` → 类型表达式，存进 CallExpr.returns（不进 args） */
         if (
@@ -887,9 +901,17 @@ class FlowParser extends EmbeddedActionsParser {
           args.push(this.subTyped<{ name: string; value: Expr; pos: Pos }>(this.kwArg));
           return;
         }
-        /* 否则是位置参数 */
+        /*
+         * 否则是位置参数。
+         *
+         * 数组高阶函数（map/filter/sortBy/count/findFirst）的第 2 参是
+         * 「谓词」（`.field op value`），要按 `condExpr` 解析（含比较/逻辑）；
+         * 其余按普通 `expr`。
+         */
         const at = posOf(this.LA(1));
-        const value = this.subTyped<Expr>(this.expr);
+        const value = isArrayFnArg
+          ? this.subTyped<Expr>(this.condExpr)
+          : this.subTyped<Expr>(this.expr);
         args.push({ name: String(positional++), value, pos: at });
       };
 

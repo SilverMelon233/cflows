@@ -40,6 +40,7 @@ import type { FieldType } from "@silvermelon233/cflows-schema";
 import { helperTypeOf } from "@silvermelon233/cflows-helpers";
 import { checkTemplateBody } from "./template-check.js";
 import { checkCondExpr } from "./cond-semantics.js";
+import { getArrayFn, collectProjFields } from "./array-fns.js";
 import { ownerOf, ownerLabel } from "@silvermelon233/cflows-schema";
 import { typeOfAst, nameToFieldType } from "./expr-type.js";
 import { parseExprCode } from "./parser.js";
@@ -833,6 +834,15 @@ class Checker {
 
   private collectCall(s: AssignStmt, v: Extract<Expr, { kind: "call" }>): void {
     /*
+     * **数组高阶函数**（map/filter/sortBy/count/findFirst）—— 返回类型
+     * 由「元素 + 谓词/投影」推出，走 exprType（它内部 inferArrayFnType）。
+     */
+    if (getArrayFn(v.fn)) {
+      const t = this.exprType(v);
+      if (t) for (const x of s.targets) this.declare(x.path, t, x.pos);
+      return;
+    }
+    /*
      * **prompt 函数调用** —— 返回类型已知（绑定的字段类型）。
      * 优先于 builtin/注册函数判断。
      */
@@ -1191,6 +1201,8 @@ class Checker {
         for (const f of v.fields) this.verifyExpr(f.value);
         return;
       default:
+        /* 其余（算术/索引/投影…）交给 verifyExpr 统一校验 */
+        this.verifyExpr(v);
         return;
     }
   }
@@ -1208,18 +1220,18 @@ class Checker {
    * 完整递归。**不做类型判定**（那是 `exprType` 的事），只负责
    * 「里面的每个字段都存在、每个调用都合法」。
    */
-  private verifyExpr(e: Expr): void {
+  private verifyExpr(e: Expr, allowProj = false): void {
     switch (e.kind) {
       case "field":
         this.lookup(e.path, e.pos);
         return;
 
       case "array":
-        for (const x of e.items) this.verifyExpr(x);
+        for (const x of e.items) this.verifyExpr(x, allowProj);
         return;
 
       case "object":
-        for (const f of e.fields) this.verifyExpr(f.value);
+        for (const f of e.fields) this.verifyExpr(f.value, allowProj);
         return;
 
       case "call":
@@ -1232,50 +1244,57 @@ class Checker {
 
       case "arith":
       case "concat":
-        this.verifyExpr(e.left);
-        this.verifyExpr(e.right);
+        this.verifyExpr(e.left, allowProj);
+        this.verifyExpr(e.right, allowProj);
         return;
 
       case "index":
-        this.verifyExpr(e.target);
-        this.verifyExpr(e.index);
+        this.verifyExpr(e.target, allowProj);
+        this.verifyExpr(e.index, allowProj);
         return;
 
       case "slice":
-        this.verifyExpr(e.target);
-        if (e.start) this.verifyExpr(e.start);
-        if (e.end) this.verifyExpr(e.end);
+        this.verifyExpr(e.target, allowProj);
+        if (e.start) this.verifyExpr(e.start, allowProj);
+        if (e.end) this.verifyExpr(e.end, allowProj);
         return;
 
       case "attr":
-        this.verifyExpr(e.target);
+        this.verifyExpr(e.target, allowProj);
         return;
 
       case "not":
-        this.verifyExpr(e.inner);
+        this.verifyExpr(e.inner, allowProj);
         return;
 
       case "and":
       case "or":
-        for (const x of e.items) this.verifyExpr(x);
+        for (const x of e.items) this.verifyExpr(x, allowProj);
         return;
 
       case "compare":
-        this.verifyExpr(e.left);
-        this.verifyExpr(e.right);
+        this.verifyExpr(e.left, allowProj);
+        this.verifyExpr(e.right, allowProj);
         return;
 
       case "elementOf":
-        this.verifyExpr(e.left);
+        this.verifyExpr(e.left, allowProj);
         if (Array.isArray(e.right)) {
-          for (const x of e.right as readonly Expr[]) this.verifyExpr(x);
+          for (const x of e.right as readonly Expr[]) this.verifyExpr(x, allowProj);
         } else {
           this.lookup((e.right as { readonly path: string }).path, e.pos);
         }
         return;
 
       case "isEmpty":
-        this.verifyExpr(e.left);
+        this.verifyExpr(e.left, allowProj);
+        return;
+
+      case "proj":
+        if (!allowProj) {
+          this.err(e.pos, `投影 .${e.field} 只能用在数组函数的参数里`,
+            "如 map(xs, .field) / filter(xs, .field == v)。");
+        }
         return;
 
       default:
@@ -1413,6 +1432,11 @@ class Checker {
    * 函数走注册表的 `inputs`，helper 走 `helperTypeOf`。
    */
   private verifyCall(v: Extract<Expr, { kind: "call" }>): void {
+    /* 数组高阶函数：校验元素是 object、`.field` 都存在 */
+    if (getArrayFn(v.fn)) {
+      this.verifyArrayFn(v);
+      return;
+    }
     /*
      * **prompt 函数调用**：校验位置参数个数与类型。
      */
@@ -1543,6 +1567,45 @@ class Checker {
       const required = t !== null && t.nullish !== true;
       if (required && !v.args.some((a) => a.name === name)) {
         this.err(v.pos, `${v.fn} 缺少必填参数 ${name}`);
+      }
+    }
+  }
+
+  /**
+   * 数组高阶函数（map/filter/sortBy/count/findFirst）的语义校验。
+   *
+   *   第 0 参必须是 array<object>
+   *   第 1 参里的每个 `.field` 必须是元素 object 的合法字段
+   */
+  private verifyArrayFn(v: Extract<Expr, { kind: "call" }>): void {
+    const args = [...v.args].sort((a, b) => Number(a.name) - Number(b.name));
+    if (args.length !== 2) {
+      this.err(v.pos, `${v.fn} 需要 2 个参数（数组, 谓词/投影），传了 ${args.length} 个`);
+      return;
+    }
+    this.verifyExpr(args[0]!.value);
+    /* 第 1 参是谓词/投影，允许 .field —— allowProj=true */
+    this.verifyExpr(args[1]!.value, true);
+
+    const arrT = this.exprType(args[0]!.value);
+    const arr = arrT ? narrowDerived(arrT) : null;
+    if (!arr) return; /* 推不出：不误报 */
+    if (arr.kind !== "array") {
+      this.err(v.pos, `${v.fn} 的第一个参数必须是数组`, `实际是 ${fieldKindName(arr)}`);
+      return;
+    }
+    const elem = arr.items;
+    if (elem.kind !== "object") {
+      this.err(v.pos, `${v.fn} 的元素必须是对象（要用 .field 取字段）`,
+        `元素实际是 ${fieldKindName(elem)}。`);
+      return;
+    }
+    /* 收集第 1 参里所有 .field，逐个校验存在性 */
+    for (const field of collectProjFields(args[1]!.value)) {
+      if (!(field in elem.fields)) {
+        this.err(args[1]!.pos,
+          `${v.fn} 里引用了元素不存在的字段：.${field}`,
+          `元素有：${Object.keys(elem.fields).join(", ") || "（空）"}。`);
       }
     }
   }

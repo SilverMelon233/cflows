@@ -21,6 +21,7 @@
 
 import type { FieldType, DerivedType } from "@silvermelon233/cflows-schema";
 import { fieldKindName, sameShape, typeAtPath, derivedAtPath, narrowDerived, getBuiltinFn, isDynamicRet } from "@silvermelon233/cflows-schema";
+import { getArrayFn } from "./array-fns.js";
 import { toField } from "@silvermelon233/cflows-engine";
 import { getFunction } from "@silvermelon233/cflows-engine";
 import { isBoolExpr, type CondExpr, type Expr, type Pos } from "./ast.js";
@@ -69,6 +70,13 @@ export function typeOfAst(
     case "string": return { kind: "str" };
     case "number": return Number.isInteger(e.value) ? { kind: "int" } : { kind: "float" };
     case "null": return null;
+    case "proj":
+      /*
+       * `.field` 的类型 = 当前元素该字段的类型。但 typeOfAst 是**独立**推
+       * 导、不知道「当前元素」是什么 —— 元素类型由数组函数（map/filter/…）
+       * 的处理逻辑单独绑定。单独出现时推不出，返回 null。
+       */
+      return null;
     case "field": {
       /*
        * `for doc in docs` 里 `doc.refId` 的 `doc` 是局部变量。
@@ -310,6 +318,10 @@ export function typeOfAst(
       return { kind: floatish ? "float" : "int" };
     }
     case "call": {
+      /* 数组高阶函数：类型由「元素 + 谓词/投影」推出（见 inferArrayFnType） */
+      if (getArrayFn(e.fn)) {
+        return inferArrayFnType(e, typeOfField, helperRet, env, aliases, report, unify, newVar);
+      }
       /*
        * 函数调用的类型，优先级：
        *   0. **内建函数**（`len` / `subsetOf`）—— 静态返回类型
@@ -353,6 +365,72 @@ export function typeOfAst(
       return only ? toField(only) : null;
     }
   }
+}
+
+/**
+ * 数组高阶函数的类型推导。
+ *
+ * 元素类型来自第 0 参数组的 `items`；`.field` 的类型来自元素的 object 字段。
+ * 返回类型按函数语义：
+ *
+ *   map         → array<fieldType>
+ *   filter      → array<elem>     （原样）
+ *   sortBy      → array<elem>     （原样）
+ *   count       → int
+ *   findFirst   → elem?           （可能找不到 → 可空）
+ */
+function inferArrayFnType(
+  e: Extract<Expr, { kind: "call" }>,
+  typeOfField: (path: string) => DerivedType | null,
+  helperRet: (name: string) => FieldType | null,
+  env: Readonly<Record<string, { readonly name: string; readonly raw?: unknown }>>,
+  aliases: ReadonlyMap<string, FieldType>,
+  report: ExprTypeReporter,
+  unify: ((a: DerivedType, b: DerivedType) => { ok: true; type: DerivedType } | { ok: false; reason: string }) | undefined,
+  newVar: ((key: string, origin: string) => DerivedType) | undefined,
+): DerivedType | null {
+  const sorted = [...e.args].sort((a, b) => Number(a.name) - Number(b.name));
+  const arrExpr = sorted[0]?.value;
+  const subExpr = sorted[1]?.value;
+  if (!arrExpr || !subExpr) return null;
+
+  const arrT = typeOfAst(arrExpr, typeOfField, helperRet, env, aliases, report, unify, newVar);
+  if (!arrT || arrT.kind !== "array") {
+    report(e.pos, `${e.fn} 的第一个参数必须是数组`, arrT ? `实际是 ${fieldKindName(arrT)}` : undefined);
+    return null;
+  }
+  const elem = arrT.items;
+  if (elem.kind !== "object") {
+    report(e.pos, `${e.fn} 的元素必须是对象（要用 .field 取字段）`, `实际元素是 ${fieldKindName(elem)}`);
+    return null;
+  }
+
+  /* 第 2 参必须是「作用在元素上」的投影/谓词 —— 里面应引用 .field。
+     这里只推结果类型；.field 是否合法由 checker 校验。 */
+  const isKey = e.fn === "map" || e.fn === "sortBy";
+
+  if (isKey) {
+    /* map/sortBy：第 2 参通常直接是 `.field`，取其字段类型 */
+    const fieldType = projFieldType(subExpr, elem);
+    if (e.fn === "map") {
+      return fieldType ? { kind: "array", items: fieldType } : null;
+    }
+    /* sortBy：返回原数组 */
+    return arrT;
+  }
+
+  /* filter / count / findFirst：第 2 参是谓词（bool），结果类型固定 */
+  if (e.fn === "count") return { kind: "int" };
+  if (e.fn === "filter") return arrT;
+  /* findFirst → elem? */
+  return { ...elem, nullish: true };
+}
+
+/** 从 `.field` 投影里取元素字段的类型；不是单层 proj 则返回 null。 */
+function projFieldType(subExpr: Expr, elem: Extract<DerivedType, { kind: "object" }>): DerivedType | null {
+  if (subExpr.kind !== "proj") return null;
+  const t = elem.fields[subExpr.field];
+  return t ?? null;
 }
 
 /**

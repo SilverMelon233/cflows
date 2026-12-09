@@ -175,6 +175,9 @@ function exprPrec(e: Expr | CondExpr, ctx: EmitCtx): { text: string; prec: numbe
         prec: PREC.atom,
       };
 
+    case "proj":
+      /* 元素相对投影 `.field`（仅在数组函数参数里出现） */
+      return { text: `.${e.field}`, prec: PREC.atom };
     case "field":
       return { text: `${e.path}${e.nonNull ? "!" : ""}`, prec: PREC.atom };
 

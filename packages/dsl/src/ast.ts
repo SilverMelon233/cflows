@@ -82,7 +82,8 @@ export type Expr =
   | IsEmptyExpr
   | AndExpr
   | OrExpr
-  | NotExpr;
+  | NotExpr
+  | ProjExpr;
 
 /**
  * 算术运算：`a + b`、`a - b`、`a * b`、`a / b`、`a ** b`。
@@ -228,6 +229,23 @@ export interface FieldRef extends Node {
   readonly path: string;
   /** 可空断言 `path!`。 */
   readonly nonNull: boolean;
+}
+
+/**
+ * **元素相对投影**：`.<field>`（如 `sortBy(plans, .startTime)` 里的 `.startTime`）。
+ *
+ * 它只在**数组函数**（map / filter / sortBy / count / findFirst）的参数里出现，
+ * 语义是「对当前元素取这个字段」。运行期 eval 会为每个元素绑一个局部作用域，
+ * `ProjExpr` 从中取 `field`。
+ *
+ * 不引入完整的 lambda / 闭包 —— 只允许「取字段」这一种投影，够表达排序键、
+ * 过滤条件（`filter(plans, .startTime > now())`）。这保持了强类型：字段名
+ * 在编译期用元素的 object 类型校验。
+ */
+export interface ProjExpr extends Node {
+  readonly kind: "proj";
+  /** 相对当前元素的字段名。 */
+  readonly field: string;
 }
 
 /** 函数 / helper 调用。`to` 是可选的目标（`f(...).k`）。 */
