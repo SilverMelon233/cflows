@@ -20,6 +20,7 @@
  */
 
 import { getBuiltinFn } from "@silvermelon233/cflows-schema";
+import { getArrayFn } from "./array-fns.js";
 
 import { getFunction } from "@silvermelon233/cflows-engine";
 
@@ -177,6 +178,23 @@ function classifyInterp(
           { label: "类别", value: "宏（纯文本替换，不产生节点）" },
           { label: "定义于", value: "<flow>.prompt-macros" },
           { label: "参数", value: macro.params.length > 0 ? macro.params.join(", ") : "（无）" },
+        ],
+      };
+    }
+
+    /* 数组高阶函数（map/filter/sortBy/count/findFirst） */
+    if (getArrayFn(name)) {
+      return {
+        kind: "interp",
+        code: src,
+        raw,
+        interp: "function",
+        label: name,
+        type: "",
+        hint: `数组函数 · ${name}(${argText})`,
+        detail: [
+          { label: "类别", value: "数组高阶函数（对元素求值，纯变换不产生节点）" },
+          { label: "调用", value: `${name}(${argText})` },
         ],
       };
     }

@@ -177,6 +177,14 @@ function collectFrom(e: Expr | CondExpr, out: Set<string>): void {
     case "isEmpty":
       collectFrom(e.left, out);
       return;
+
+    case "proj":
+      /*
+       * `.field` 是元素相对投影（数组函数参数里用），**不是 world 字段**，
+       * 不收集。谓词里其它 world 字段（`.price > input.t` 的 input.t）由
+       * compare 分支递归收集。显式列出，避免未来漏处理。
+       */
+      return;
   }
 }
 
