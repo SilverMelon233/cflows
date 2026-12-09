@@ -44,6 +44,7 @@ import {
 } from "./lower-helpers.js";
 import type { StoredFlow, StoredNode } from "@silvermelon233/cflows-schema";
 import { getBuiltinFn, type Cond } from "@silvermelon233/cflows-schema";
+import { getArrayFn } from "./array-fns.js";
 import { getFunction } from "@silvermelon233/cflows-engine";
 import { exprToSource } from "./emit.js";
 import { isBoolExpr, isFieldRef, isLiteralExpr, literalValueOf as literalValOf } from "./ast.js";
@@ -361,7 +362,12 @@ class Lowerer {
      * **内建函数**（`len` / `subsetOf`）在 lower 阶段走「表达式赋值」，
      * 与算术/拼接同一条路 —— 不产生 function 节点。
      */
-    if (getBuiltinFn(v.fn)) {
+    /*
+     * **内建函数**（`len` / `subsetOf`）与**数组高阶函数**（map/filter/…）
+     * 都是纯值变换，在 lower 阶段走「表达式赋值」（assign + expr），
+     * 不产生 function 节点。
+     */
+    if (getBuiltinFn(v.fn) || getArrayFn(v.fn)) {
       this.lowerExprAssign(s, when);
       return;
     }
