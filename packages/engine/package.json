@@ -1,6 +1,6 @@
 {
   "name": "@silvermelon233/cflows-engine",
-  "version": "0.1.11",
+  "version": "0.1.12",
   "description": "cflows compiler and runtime: compile, dispatch, materialize, coverage proof",
   "license": "MIT",
   "type": "module",
@@ -28,7 +28,7 @@
     "check": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@silvermelon233/cflows-schema": "0.1.11",
+    "@silvermelon233/cflows-schema": "0.1.12",
     "neverthrow": "^8.2.0",
     "zod": "^4.6.7",
     "z3-solver": "^5.4.1"
