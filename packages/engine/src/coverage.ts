@@ -190,6 +190,16 @@ interface Codec {
    * 见 `memberOf` 里往 `domain` 追加的那条。
    */
   readonly empty?: Z3Term | undefined;
+  /**
+   * 「字段 == null」的自由布尔（仅**可空**的非 enum 标量有）。
+   *
+   * 对可空 int/float/bool，z3 的 term 只建模了「有值」的情形；null 单独用一个
+   * 布尔表示。所有非 null 的比较都包 `¬isNull`（null 时比较恒假，与运行期
+   * 一致）；`x == null` → isNull；`x != null` → ¬isNull。
+   *
+   * enum 的 null 走 `nullIdx`（值域里多一个槽），不用这个。
+   */
+  readonly isNull?: Z3Term | undefined;
   readonly domain: Z3Term[];
 }
 
@@ -415,10 +425,10 @@ class CodecFactory {
 
     if (ft?.kind === "bool") {
       const term = this.Z3.Bool.const(sanitize(field));
-      codec = { field, kind: "bool", term, domain: [] };
+      codec = { field, kind: "bool", term, domain: [], ...(ft.nullish === true ? { isNull: this.Z3.Bool.const(`isnull_${sanitize(field)}`) } : {}) };
     } else if (ft?.kind === "int") {
       const term = this.Z3.Int.const(sanitize(field));
-      codec = { field, kind: "int", term, domain: [] };
+      codec = { field, kind: "int", term, domain: [], ...(ft.nullish === true ? { isNull: this.Z3.Bool.const(`isnull_${sanitize(field)}`) } : {}) };
     } else if (ft?.kind === "float") {
       /*
        * float 必须用 **Real**，不能用 Int。
@@ -428,7 +438,7 @@ class CodecFactory {
        * 时 z3 认为成立、运行期不成立。那会让互斥/覆盖证明的结论失真。
        */
       const term = this.Z3.Real.const(sanitize(field));
-      codec = { field, kind: "real", term, domain: [] };
+      codec = { field, kind: "real", term, domain: [], ...(ft.nullish === true ? { isNull: this.Z3.Bool.const(`isnull_${sanitize(field)}`) } : {}) };
     } else {
       const term = this.Z3.Int.const(sanitize(field));
 
@@ -664,8 +674,31 @@ function encodeCond(
     noteUnencodable(unencodable, c);
     return Z3.Bool.val(mode === "over");
   }
-  /* `OPS[..].encode` 返回 `unknown`（schema 不依赖 z3）；这里确定是 z3 term */
-  return term as Z3Term;
+  let result = term as Z3Term;
+
+  /*
+   * **可空标量的 null 守卫**（bool/int/float 的 isNull）：
+   *
+   * - `x == null`  → isNull；`x != null` → ¬isNull（encodeEq 已处理，
+   *   这里 `isNullEq` 标记用来**跳过**下面的包裹）
+   * - 其它所有比较（eq/ne/gt/...）在 x 为 null 时运行期恒假 ——
+   *   所以包成 `And(¬isNull, 真实比较)`，把 null 情形排除掉。
+   * - `nonNull:true`（`x!`）本义就是 ¬isNull，语义已被上面覆盖；
+   *   额外再 And 一次 ¬isNull 也无害。
+   *
+   * enum 的 null 走 nullIdx，不用 isNull，不在此处。
+   */
+  if (codec.isNull !== undefined) {
+    const isNullEq =
+      (c.op === "eq" || c.op === "ne") &&
+      "value" in c &&
+      (c as { value?: unknown }).value === null;
+    if (!isNullEq) {
+      result = Z3.And(Z3.Not(codec.isNull), result);
+    }
+  }
+
+  return result;
 }
 
 /**
@@ -769,6 +802,8 @@ function encodeEq(codec: Codec, v: Literal, Z3: Z3Api): Z3Term | undefined {
   const term = codec.term;
   if (term === undefined) return undefined;
   if (v === null) {
+    /* enum 用值域里的 null 槽；其它可空标量用独立 isNull 布尔 */
+    if (codec.isNull !== undefined) return codec.isNull;
     return codec.nullIdx !== undefined ? term.eq(codec.nullIdx) : Z3.Bool.val(false);
   }
 

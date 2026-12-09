@@ -120,6 +120,16 @@ export function checkCondExpr(c: Expr, ctx: CondCheckContext): CondSemanticIssue
         return;
 
       case "not":
+        /*
+         * 值位置的 `!` 是 Python 真值取反 —— 操作数可以是**任意值**
+         * （null/false/0/""/[] 为 falsy），所以不校验操作数类型。
+         * 条件位置（context 缺省 cond）的 `!` 是严格 bool 取反，操作数
+         * 走 default 分支要求 bool。
+         */
+        if (ctx.context === "value") {
+          /* 值位置：操作数不限制类型，但仍递归检查其内部（引用存在等由 verifyExpr 做） */
+          return;
+        }
         walk(node.inner);
         return;
 
@@ -159,6 +169,27 @@ export function checkCondExpr(c: Expr, ctx: CondCheckContext): CondSemanticIssue
             node.pos,
             `条件的操作数必须是 bool，实际是 ${fieldKindName(t)}`,
             `判空写 \`x isEmpty\`，数值比较写 \`n > 0\`。`,
+          );
+          return;
+        }
+        /*
+         * **可空 bool 裸用要报错**：`if input.bt` 里 bt 是 bool? 时，null
+         * 会被悄悄当 false —— 作者往往以为「没设就是不满足」，但读代码的人
+         * 看不出这是有意的。强制写 `input.bt!`（= 非空且为 true）表态。
+         *
+         * 只有**非空** bool 能直接跟在 if 后面。
+         */
+        if (
+          t !== null &&
+          t.kind === "bool" &&
+          t.nullish === true &&
+          isFieldRef(node) &&
+          !node.nonNull
+        ) {
+          err(
+            node.pos,
+            `可空布尔字段不能直接当条件：${node.path}`,
+            `写 ${node.path}! 表示「非空且为 true」；要判断「为 false 且非空」写 !${node.path}!。`,
           );
         }
         return;

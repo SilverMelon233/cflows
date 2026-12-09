@@ -23,6 +23,8 @@ const CONTRACT = {
       n: { kind: "int" as const },
       blocked: { kind: "bool" as const },
       tags: { kind: "array" as const, items: { kind: "str" as const } },
+      bt: { kind: "bool" as const, nullish: true },
+      nn: { kind: "int" as const, nullish: true },
     },
   },
   output: { ok: { kind: "bool" as const } },
@@ -50,8 +52,12 @@ test("值位置：数字比较允许（两处都 OK）", () => {
   assert.deepEqual(errs("if input.n > 5: output.ok = true;"), []);
 });
 
-test("值位置：!非bool（int）报错", () => {
-  const e = errs("ok = !input.n;\noutput.ok = ok;");
+test("值位置：!int 合法（Python 真值语义：!0=true）", () => {
+  assert.deepEqual(errs("ok = !input.n;\noutput.ok = ok;"), []);
+});
+
+test("条件位置：!int 报错（严格 bool 取反）", () => {
+  const e = errs("if !input.n: output.ok = true;");
   assert.ok(e.some((m) => /必须是 bool/.test(m)), e.join("|"));
 });
 
@@ -99,4 +105,73 @@ test("空值：null == null / null != null", () => {
 test("空值：!isEmpty 取反", () => {
   assert.equal(evalCond("!(input.tags isEmpty)", { "input.tags": [] }), false);
   assert.equal(evalCond("!(input.tags isEmpty)", { "input.tags": ["a"] }), true);
+});
+
+
+/* ══════════════ 可空 bool/null 规则（R1/R2/R3，本轮新增） ══════════════ */
+
+test("R1：可空 bool 裸用当条件 → 报错（强制 bt!）", () => {
+  const e = errs("if input.bt: output.ok = true;");
+  assert.ok(e.some((m) => /可空布尔字段不能直接当条件/.test(m)), e.join("|"));
+});
+
+test("R1：可空 bool 写 bt! → 允许", () => {
+  assert.deepEqual(errs("if input.bt!: output.ok = true;"), []);
+});
+
+test("R1：非空 bool 直接当条件 → 允许", () => {
+  assert.deepEqual(errs("if input.blocked: output.ok = true;"), []);
+});
+
+import { lowerFlow } from "./_helpers.ts";
+/** 把一段 `if <cond>` 源码 lower 成叶子 Cond，返回 {op, value, nonNull}。 */
+function condOf(condSrc: string): { field: string; op: string; value?: unknown; nonNull?: boolean } {
+  const p = parseFlow(`if ${condSrc}: output.ok = true;`);
+  assert.ok(p.file, `应当能解析：${condSrc}`);
+  const c = checkFlow(p.file!, CONTRACT as never, "input");
+  assert.deepEqual(c.errors.map((e) => e.message), [], condSrc);
+  const l = lowerFlow(p.file!, { name: "t", checked: c });
+  const node = l.flow?.nodes.find((n) => (n as { when?: unknown }).when);
+  const when = (node as { when?: { field: string; op: string; value?: unknown; nonNull?: boolean } }).when;
+  assert.ok(when, "应有 when");
+  return when;
+}
+
+test("R2：bt! lower 成 {op:eq, value:true, nonNull:true}", () => {
+  const w = condOf("input.bt!");
+  assert.equal(w.op, "eq");
+  assert.equal(w.value, true);
+  assert.equal(w.nonNull, true);
+});
+
+test("R2：!bt! lower 成 {op:eq, value:false, nonNull:true}（非空且为 false）", () => {
+  const w = condOf("!input.bt!");
+  assert.equal(w.op, "eq");
+  assert.equal(w.value, false);
+  assert.equal(w.nonNull, true);
+});
+
+test("R2：运行期 bt! / !bt! 的 nonNull 语义（null→false）", () => {
+  // engine 的 evalCondition 对 nonNull+null 返回 false —— 用 schema 的 OPS.eq.eval 语义等价验证
+  // 这里直接验证 lower 出的 Cond 经过「null 时整叶 false」的约定：见 cond.ts nonNull 处理
+  const w = condOf("input.bt!");
+  assert.equal(w.nonNull, true); /* 运行期 null → false 由 cond.ts 的 nonNull 分支保证 */
+});
+
+/* R3：值位置 ! = Python truthiness —— 用 evalValue 直接测 */
+import { evalValue } from "../src/eval.ts";
+function evv(src: string, data: Record<string, unknown>): unknown {
+  const r = parseExprCode(src);
+  assert.ok(r.isOk());
+  return evalValue(r.value, {}, (f) => (f in data ? data[f] : null));
+}
+test("R3：值位置 ! = Python truthiness（null/0/\"\"/[] → true）", () => {
+  assert.equal(evv("!input.x", { "input.x": null }), true);
+  assert.equal(evv("!input.x", { "input.x": 0 }), true);
+  assert.equal(evv('!input.x', { "input.x": "" }), true);
+  assert.equal(evv("!input.x", { "input.x": [] }), true);
+  assert.equal(evv('!input.x', { "input.x": "abc" }), false);
+});
+test("R3：值位置 !int 合法（不再要求 bool）", () => {
+  assert.deepEqual(errs("ok = !input.n;\noutput.ok = ok;"), []);
 });

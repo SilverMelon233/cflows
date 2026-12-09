@@ -573,6 +573,25 @@ class Lowerer {
       case "or":
         return { any: c.items.map((x) => this.toCond(x)) };
       case "not":
+        /*
+         * **`!x!` 的特殊语义**：不是 `not(x!)`（那会变成「null 或 false」），
+         * 而是「x 非空 **且** x 为 false」——
+         *
+         *   x!    ≡  x != null ∧ x == true
+         *   !x!   ≡  x != null ∧ x == false
+         *
+         * 所以对「带 nonNull 的裸 bool 字段」取反，直接降级成
+         * `{field, op:eq, value:false, nonNull:true}`，而不是包一层 not。
+         * 这一条与运行期一致（见 cond.ts 的 nonNull 处理）。
+         */
+        if (c.inner.kind === "field" && c.inner.nonNull) {
+          return {
+            field: c.inner.path,
+            op: "eq",
+            value: false,
+            nonNull: true,
+          } as Cond;
+        }
         return { not: this.toCond(c.inner) };
       case "compare":
         return this.compareCond(c);

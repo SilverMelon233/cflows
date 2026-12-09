@@ -50,9 +50,32 @@ export const ELEM_SCOPE_KEY = "__cflows_elem__";
 
 /* ══════════════ 值表达式 ══════════════ */
 
+/**
+ * Python 式**真值**：null / false / 0 / 空串 / 空数组 → falsy，其余 truthy。
+ * 只在**值位置**的 `!` 用；`if` 条件里的 `!` 是严格 bool 取反（见 evalCondAst）。
+ */
+export function pyTruthy(v: unknown): boolean {
+  if (v === null || v === undefined) return false;
+  if (v === false || v === 0 || v === "") return false;
+  if (Array.isArray(v) && v.length === 0) return false;
+  return true;
+}
+
 /** 求值一个值表达式（条件形态也支持，插值出 bool 是合法的）。 */
 export function evalValue(e: Expr | CondExpr, scope: EvalScope, read: FieldReader): unknown {
   if (e.kind === "bool") return e.value; /* 值与条件两种形态结果相同 */
+  /*
+   * **值位置的 `!` = Python 真值取反**（`y = !x`：x 为 null/false/0/""/[] 得 true）。
+   * 与 `if !x` 的严格 bool 取反是两套语义 —— 通用语句更宽松、条件更严格。
+   */
+  if (e.kind === "not") {
+    if (e.inner.kind === "field" && e.inner.nonNull) {
+      /* `!x!` 在值位置也按「非空且为 false」——与条件一致 */
+      const v = evalField(e.inner.path, scope, read);
+      return v !== null && v !== undefined && v === false;
+    }
+    return !pyTruthy(evalValue(e.inner, scope, read));
+  }
   if (isBoolExpr(e)) return evalCondAst(e, scope, read);
 
   switch (e.kind) {
@@ -270,8 +293,17 @@ export function evalCondAst(c: CondExpr, scope: EvalScope, read: FieldReader): b
     case "bool":
       return c.value;
 
-    case "not":
+    case "not": {
+      /*
+       * `!x!`（对带 nonNull 的裸 bool 取反）= x != null ∧ x == false，
+       * 与 lower 产出的 Cond 及 z3 一致。null 时结果为 false（不是 !null）。
+       */
+      if (c.inner.kind === "field" && c.inner.nonNull) {
+        const v = evalField(c.inner.path, scope, read);
+        return v !== null && v !== undefined && v === false;
+      }
       return !truthy(evalValue(c.inner, scope, read));
+    }
 
     case "and":
       /* 短路：与 evalCondition 的 `every` 一致 */
