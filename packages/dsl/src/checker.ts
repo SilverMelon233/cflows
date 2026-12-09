@@ -1157,6 +1157,20 @@ class Checker {
      */
     if (isBoolExpr(v)) {
       this.verifyExpr(v);
+      /*
+       * 布尔表达式作为**值**时，也要做语义校验（context: "value"）。
+       *
+       * 之前只调 `verifyExpr`（查引用存在），于是 `!input.n`（int 取反）、
+       * 字符串比较等都被放行，而运行期结果无意义。`if` 条件走
+       * `verifyCond`→`checkCondExpr`（context 缺省 cond）已校验；值位置
+       * 这里补上，且 context="value" 让有序比较允许 str（字典序）。
+       */
+      for (const issue of checkCondExpr(v, {
+        typeOf: (e) => { const r = this.exprType(e); return r ? narrowDerived(r) : null; },
+        context: "value",
+      })) {
+        this.err(issue.pos, issue.message, issue.hint);
+      }
       return;
     }
 

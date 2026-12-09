@@ -57,6 +57,15 @@ export interface CondSemanticIssue {
 export interface CondCheckContext {
   /** 表达式类型推导。推不出返回 null（**不是错误**，只是这一项不查）。 */
   readonly typeOf: (e: Expr) => FieldType | null;
+  /**
+   * **语境** —— 决定有序比较的放宽程度：
+   *
+   *   "cond"   `if` 条件：只能数值（z3 里 str 是下标，字典序不可靠）
+   *   "value"  通用语句 / 模板值：允许 str×str（字典序，立即求值）
+   *
+   * 缺省 `"cond"`（保守）。
+   */
+  readonly context?: "cond" | "value";
 }
 
 /** 标量类型（`eq` / `ne` 只对它们有意义）。 */
@@ -179,17 +188,30 @@ function checkCompare(
 
   if (ordering) {
     /*
-     * 有序比较只允许数值。
+     * 有序比较允许的种类**取决于语境**：
      *
-     * 这里**必须**查 —— 类型推不出来时，那属于类型错误（由 typeOf 报），
-     * 但只要能推出类型就一律检查，不允许因为「表达式复杂」放行。
+     *   cond（if 条件）  → 只允许数值。z3 里 str 是「字面量下标」，拿下标
+     *                      比大小会静默给出错误的证明结果，所以禁止。
+     *   value（通用语句）→ 允许数值 **和字符串**（字典序，立即求值，
+     *                      不进 z3）。这是「通用语句比条件表达式宽松」的
+     *                      具体体现。
+     *
+     * 类型推不出来时跳过（那是类型错误，由 typeOf 报）；只要能推出就查。
      */
+    const allowStr = ctx.context === "value";
+    const orderingOk = (t: FieldType): boolean =>
+      t.kind === "int" || t.kind === "float" || (allowStr && t.kind === "str");
     for (const [side, t] of [["左", lt], ["右", rt]] as const) {
-      if (t && t.kind !== "int" && t.kind !== "float") {
+      if (t && !orderingOk(t)) {
         err(
           c.pos,
-          `有序比较只能用于数值：${side}侧是 ${fieldKindName(t)}`,
-          "字符串/枚举的字典序对 SMT 证明不可靠（z3 里它们是下标），引擎不支持。",
+          allowStr
+            ? `有序比较只能用于数值或字符串：${side}侧是 ${fieldKindName(t)}`
+            : `有序比较只能用于数值：${side}侧是 ${fieldKindName(t)}`,
+          allowStr
+            ? "布尔/数组/对象之间没有序关系。"
+            : "字符串/枚举的字典序对 SMT 证明不可靠（z3 里它们是下标）。\n" +
+              "若只是通用语句里做字典序比较（不进 if 条件），可以放在赋值右侧。",
         );
       }
     }

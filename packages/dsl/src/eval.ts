@@ -344,12 +344,34 @@ function evalCompare(
   /* 有序比较：任一侧为空 → false（与 evalLeaf 一致） */
   if (lNull || rNull) return false;
 
-  switch (c.op) {
-    case "gt": return (l as number) > (r as number);
-    case "gte": return (l as number) >= (r as number);
-    case "lt": return (l as number) < (r as number);
-    case "lte": return (l as number) <= (r as number);
+  /*
+   * 有序比较按**实际类型**分派（此前一律 `as number`，导致字符串比较
+   * 被强转成 NaN、静默算错）：
+   *
+   *   number × number  → 数值比较
+   *   string × string  → 字典序（code-unit 顺序，与 JS `<` 一致）
+   *   其它组合         → false（bool/array/object 无序；混合类型由编译期拒绝，
+   *                      这里只做运行期兜底，不抛异常）
+   */
+  const bothNum = typeof l === "number" && typeof r === "number";
+  const bothStr = typeof l === "string" && typeof r === "string";
+  if (bothNum) {
+    switch (c.op) {
+      case "gt": return l > r;
+      case "gte": return l >= r;
+      case "lt": return l < r;
+      case "lte": return l <= r;
+    }
   }
+  if (bothStr) {
+    switch (c.op) {
+      case "gt": return l > r;
+      case "gte": return l >= r;
+      case "lt": return l < r;
+      case "lte": return l <= r;
+    }
+  }
+  return false;
 }
 
 
