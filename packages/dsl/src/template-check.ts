@@ -50,6 +50,7 @@ import {
 import type { Pos } from "./ast.js";
 import { parseTemplate } from "./template-ast.js";
 import { checkTemplate, type MacroDef } from "./template-render.js";
+import { getArrayFn } from "./array-fns.js";
 import { parseExprCode } from "./parser.js";
 import { checkCondExpr } from "./cond-semantics.js";
 import { helperTypeOf, helperTypesAll } from "@silvermelon233/cflows-helpers";
@@ -256,6 +257,13 @@ function helperRefIssues(
      * （`reply_planned.flow` 里的 4 个宏恰好都没有调用点，才一直没暴露。）
      */
     if (ctx.macros?.has(call.helper)) continue;
+
+    /*
+     * **数组高阶函数**（map/filter/sortBy/count/findFirst）不是 helper，
+     * 但有内建类型推导（`typeOfAst` 的 `inferArrayFnType`）—— 放行，
+     * 不报「未知函数」，类型由模板类型检查（exprType）负责。
+     */
+    if (getArrayFn(call.helper)) continue;
 
     const types = helperTypeOf(call.helper).unwrapOr(helperTypesAll().get(call.helper));
 
