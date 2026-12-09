@@ -36,15 +36,6 @@ import {
   type OpName,
 } from "@silvermelon233/cflows-schema";
 
-export function oneOf(field: string, values: readonly Literal[]): Cond {
-  return { field, op: "elementOf", values };
-}
-
-/** 「取值不在这些值里」= `not(elementOf(...))` —— 没有 not_in 算子，见 cond.ts。 */
-export function noneOf(field: string, values: readonly Literal[]): Cond {
-  return { not: { field, op: "elementOf", values } };
-}
-
 /**
  * 节点声明里的类型引用。
  *
@@ -753,30 +744,12 @@ function fieldsIn(c: Cond, into: Set<string> = new Set()): Set<string> {
 
 
 
-/** 展开条件树，取出所有叶子（带 op 的节点）。 */
-/**
- * 这个算子是否要求操作数**非 null**。
- *
- *   eq / ne      不要求 —— `a == null` / `a != "x"` 都是合法且有意义的
- *   gt/gte/lt/lte 要求 —— `null > 0` 没有意义
- *   in           要求 —— `null in (...)` 没有意义
- *   contains*    要求 —— `null contains x` 没有意义
- */
 /** 这个条件里是否有针对该字段的集合算子（elementOf）。 */
 function containsSetOp(c: Cond, field: string): boolean {
   for (const leaf of leavesIn(c)) {
     if (leaf.field === field && leaf.op === "elementOf") return true;
   }
   return false;
-}
-
-/** 是否是标量类型（能参与相等比较）。 */
-function isScalarKind(kind: string): boolean {
-  return kind === "str" || kind === "int" || kind === "float" || kind === "bool" || kind === "enum";
-}
-
-function needsNonNull(op: OpName): boolean {
-  return op !== "eq" && op !== "ne";
 }
 
 interface Leaf {
@@ -811,74 +784,6 @@ function leavesIn(c: Cond, out: Leaf[] = []): Leaf[] {
   return out;
 }
 
-
-/**
- * 某个算子的「字面量期望类型」。
- *
- * ## elementOf 有两个方向，期望类型不同
- *
- *   field 是**数组**（容器）→ values 是要找的元素 → 期望 = 数组元素类型
- *       {field:"tools", op:"elementOf", values:["case_strategy"]}
- *
- *   field 是**标量**（元素）→ values 是集合     → 期望 = 字段自身的类型
- *       {field:"type", op:"elementOf", values:["学情学需类","异议类"]}
- *
- * 这与运行期 eval 的分派规则完全一致（都是看 `Array.isArray(v)`），
- * 但编译期只能看类型 —— 两者必须给出相同结论。
- *
- */
-function inElementTypeOf(op: OpName, fieldType: FieldType): FieldType | null {
-  if (op === "elementOf") {
-    return fieldType.kind === "array" ? fieldType.items : fieldType;
-  }
-  return null;
-}
-
-/**
- * 取这个叶子条件里「按期望类型校验」的字面量。
- *
- *   elementOf 用 `values`（元组）
- */
-function literalsOfLeaf(when: Cond, leaf: Leaf): readonly Literal[] {
-  /* 找到对应叶子的原始对象（leavesIn 丢掉了 values） */
-  const found = findLeaf(when, leaf);
-  if (!found || "all" in found || "any" in found || "not" in found) return [];
-  const o = found as { value?: Literal; values?: readonly Literal[] };
-  if (Array.isArray(o.values)) return o.values;
-  return o.value === undefined ? [] : [o.value];
-}
-
-function findLeaf(c: Cond, want: Leaf): Cond | null {
-  if ("all" in c) {
-    for (const x of c.all) { const r = findLeaf(x, want); if (r) return r; }
-    return null;
-  }
-  if ("any" in c) {
-    for (const x of c.any) { const r = findLeaf(x, want); if (r) return r; }
-    return null;
-  }
-  if ("not" in c) return findLeaf(c.not, want);
-  return c.op === want.op && leftFieldOf(c) === want.field ? c : null;
-}
-
-/** 一个字面量能否作为该类型的值。 */
-function literalFits(t: FieldType, lit: Literal): boolean {
-  if (lit === null) return t.nullish === true;
-  switch (t.kind) {
-    case "str":
-      return typeof lit === "string";
-    case "int":
-      return typeof lit === "number" && Number.isInteger(lit);
-    case "float":
-      return typeof lit === "number";
-    case "bool":
-      return typeof lit === "boolean";
-    case "enum":
-      return typeof lit === "string" && t.values.includes(lit);
-    default:
-      return false;
-  }
-}
 
 /**
  * 节点依赖 + 自环。
