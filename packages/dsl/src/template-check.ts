@@ -65,6 +65,8 @@ export interface TemplateCheckIssue {
   readonly column: number;
   readonly message: string;
   readonly hint?: string;
+  readonly code?: import("./i18n.js").ErrorCode;
+  readonly params?: Readonly<Record<string, string | number>>;
 }
 
 /** 检查模板所需的一切外部信息。 */

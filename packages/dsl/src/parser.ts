@@ -46,6 +46,8 @@ export interface ParseError {
   readonly line: number;
   readonly column: number;
   readonly message: string;
+  readonly code?: import("./i18n.js").ErrorCode;
+  readonly params?: Readonly<Record<string, string | number>>;
 }
 
 

@@ -75,3 +75,11 @@ export {
   isPromptMacrosFile,
   mainFlowPath,
 } from "./file-kinds.js";
+
+export {
+  translateError,
+  translateErrors,
+  type ErrorCode,
+  type ErrorLocale,
+  type LocalizableError,
+} from "./i18n.js";

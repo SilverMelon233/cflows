@@ -75,6 +75,9 @@ export interface CheckError {
   readonly message: string;
   /** 修复建议（可选）。 */
   readonly hint?: string;
+  /** 本地化错误码（可选；有则前端可按语言翻译，无则回退 message）。 */
+  readonly code?: import("./i18n.js").ErrorCode;
+  readonly params?: Readonly<Record<string, string | number>>;
 }
 
 export interface CheckResult {
@@ -172,8 +175,21 @@ class Checker {
     this.promptFnDefs = promptFnDefs ?? [];
   }
 
-  private err(at: Pos, message: string, hint?: string): void {
-    this.errors.push({ line: at.line, column: at.column, message, ...(hint ? { hint } : {}) });
+  private err(
+    at: Pos,
+    message: string,
+    hint?: string,
+    code?: import("./i18n.js").ErrorCode,
+    params?: Readonly<Record<string, string | number>>,
+  ): void {
+    this.errors.push({
+      line: at.line,
+      column: at.column,
+      message,
+      ...(hint ? { hint } : {}),
+      ...(code ? { code } : {}),
+      ...(params ? { params } : {}),
+    });
   }
 
   /* ── 类型表：登记与冲突检测 ── */
@@ -202,6 +218,8 @@ class Checker {
         at,
         `名字 "${root}" 已被「${ownerLabel(owner)}」占用，不能用作字段/变量`,
         `换一个名字。内建函数、模板关键字、注册的 function/helper 都占有名字。`,
+        "name-taken",
+        { name: root },
       );
       return;
     }
@@ -220,6 +238,8 @@ class Checker {
         `已有 ${fieldKindName(conflict.previous)}（${this.posOf(field)}），` +
           `此处推出 ${fieldKindName(conflict.incoming)}。` +
           `同一字段在全 flow 只能有一个类型。`,
+        "field-type-conflict",
+        { field, prev: fieldKindName(conflict.previous), next: fieldKindName(conflict.incoming) },
       );
       return;
     }
@@ -238,6 +258,8 @@ class Checker {
         at,
         `未知字段：${field}`,
         `没有任何语句产出它。检查拼写，或先给它赋值。`,
+        "unknown-field",
+        { field },
       );
       return null;
     }
@@ -878,6 +900,8 @@ class Checker {
         v.pos,
         `未注册的函数：${v.fn}`,
         `可用函数见 GET /api/v1/code/functions`,
+        "unknown-function",
+        { fn: v.fn },
       );
       return;
     }
