@@ -721,16 +721,14 @@ type Domain =
 
 function domainOf(t: FieldType): Domain {
   if (t.kind === "bool") return { kind: "enum", values: [true, false] };
-  if (t.kind === "enum") {
-    const values = t.values.filter(isLiteral);
-    if (values.length > 0) return { kind: "enum", values };
-  }
+  /*
+   * enum 取值恒为 string[]（`string[] ⊆ Literal[]`），直接复用即可 ——
+   * 不需要再 filter。早先这里用了一个**私有的** isLiteral（语义还与
+   * schema 导出的那份不同：那份含 null），是重复且不一致的防御性死代码。
+   */
+  if (t.kind === "enum" && t.values.length > 0) return { kind: "enum", values: t.values };
   if (t.kind === "int" || t.kind === "float") return { kind: "number" };
   return { kind: "opaque" };
-}
-
-function isLiteral(v: unknown): v is Literal {
-  return typeof v === "string" || typeof v === "number" || typeof v === "boolean";
 }
 
 

@@ -108,6 +108,48 @@ dsl         → schema, engine, zod, chevrotain
 | `trace` | `Trace` / `NodeTrace` / `NodeDetail` / `TraceEvent` + 序列化 |
 | `llm` | `LlmPolicy` / `LlmAttempt` / `RetryAction`（纯类型） |
 
+## 二·四、代码风格约定
+
+本仓库刻意保持的几条一致性规则（不是随手写法，改动时请遵守）：
+
+### 类 vs 纯函数：有状态用类，无状态用函数 + Result
+
+| 用 `class`（**可变状态**跨多步） | 用纯函数 / `Result`（无状态） |
+|---|---|
+| `Checker`（累加错误 + 遍历状态） | `typeOfAst`、`emitFlow`、`parseFlow` |
+| `Lowerer`（同） | `checkCondExpr`、`diffFlows` |
+| `TypeEnv`（合一绑定表） | schema 的 `unify`/`sameShape`/`toZod` |
+| `World`（运行期字段存储） | `materialize` 的纯变换 |
+| `CodecFactory`（z3 codec 缓存） | |
+| `FlowParser`（chevrotain 强制） | |
+
+判据：**要不要在多次方法调用之间保持并演进一份状态**。要 → 类；不要 → 纯函数。
+`applyOp`/`patch`/`flow-diff` 这类「输入 → 新输出」的一律纯函数 + `Result`。
+
+### 错误形态
+
+- **面向用户**的编译/检查错误 → `Diagnostic`（带 line/column，可 i18n）。
+- **入口函数**统一返回 `neverthrow` 的 `Result<T, Failure>`；`Failure` 分
+  `fatal`（建不出结果）与 `recoverable`（有诊断但带 `partial`，上游可 repair）。
+- **底层纯工具**的内部错误（emit/stmtIO/getFunction…）→ `Result<T, InvariantError>`
+  （`InvariantError` 是 string 别名，只作内部兜底，不直接展示给用户）。
+- **注册期程序员错误**（重名、非法注册）→ 直接 `throw`，进程不该带着继续跑。
+
+### 导出
+
+- 叶模块（单一职责、无同名冲突）用 `export *`；
+- 对外契约（`parseFlow`/`compileFlow`/`PatchOp`…）用具名导出；
+- **绝不 `export *` 依赖包**（会把对方符号凭空并入本包 API —— 曾有过
+  `export * from "schema"` 的泄漏，已收敛）。
+
+### 类型
+
+- 存储/契约用 `FieldType`（纯、可序列化、无类型变量）；
+- 推导期用 `DerivedType`（递归，容器里可含 `TypeVar`）；二者由
+  `narrowDerived` / `TypeEnv.finalize` 桥接。
+- 尽量无 `as`；真无法避免的边界（chevrotain/z3/zod 内部/泛型逆变）集中 +
+  注释说明来源。
+
 ## 二·五、表达式与条件的四层模型
 
 这是整个语言的核心抽象，**理解它才能理解为什么某些写法在某个位置可用**。
