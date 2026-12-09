@@ -63,8 +63,13 @@ export interface CflowsEditorApi {
     scene: string,
     files: readonly EditorFlowFile[],
   ): Promise<{ ok: boolean; errors: readonly EditorCheckError[]; nodes?: number }>;
-  /** 取 AST 图 DTO（形状见 `AstGraphDTO`）。 */
+  /** 取已保存源码的 AST 图 DTO（形状见 `AstGraphDTO`，可含 diagnostics）。 */
   graph(scene: string, snapshot: string): Promise<unknown>;
+  /**
+   * 用**编辑中的源码**出图（不改库），返回图 + 诊断。
+   * 宿主可不实现（不实现则编辑器只在保存后/刷新时按库出图）。
+   */
+  graphPreview?(scene: string, files: readonly EditorFlowFile[]): Promise<unknown>;
   /** 对某个语句应用一次可视化修改 → 返回主文件新源码。 */
   patch(
     scene: string,
