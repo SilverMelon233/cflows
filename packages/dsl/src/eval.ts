@@ -31,7 +31,7 @@
 import { getBuiltinFn } from "@silvermelon233/cflows-schema";
 import { helperMap } from "@silvermelon233/cflows-helpers";
 import { parseExprCode } from "./parser.js";
-import { getArrayFn } from "./array-fns.js";
+import { getArrayFn, ELEM_ALIAS } from "./array-fns.js";
 import { isBoolExpr, type CondExpr, type Expr } from "./ast.js";
 
 /* ══════════════ 作用域 ══════════════ */
@@ -429,6 +429,16 @@ function evalField(path: string, scope: EvalScope, read: FieldReader): unknown {
     const v = rest ? walkPath(scope[head], rest) : scope[head];
     return v === undefined ? null : v;
   }
+  /*
+   * 元素别名 `it`（数组函数的谓词/投影里引用当前元素自身）。
+   * 只在数组函数求值期间存在 `ELEM_SCOPE_KEY` —— 出了那层就是普通字段名。
+   * `it.field` 与 `.field` 等价；`it` 单独出现即元素本身（标量数组也能用）。
+   */
+  if (head === ELEM_ALIAS && ELEM_SCOPE_KEY in scope) {
+    const rest = path.slice(head.length);
+    const v = rest ? walkPath(scope[ELEM_SCOPE_KEY], rest) : scope[ELEM_SCOPE_KEY];
+    return v === undefined ? null : v;
+  }
   const v = read(path);
   return v === undefined ? null : v;
 }
@@ -463,27 +473,29 @@ function evalCall(e: Extract<Expr, { kind: "call" }>, scope: EvalScope, read: Fi
     .sort((a, b) => Number(a.name) - Number(b.name))
     .map((a) => evalValue(a.value, scope, read));
 
-  /* **数组高阶函数**优先（map/filter/sortBy/count/findFirst）——
+  /* **数组高阶函数**优先（map/filter/sortBy/count/findFirst/findIndex）——
    * 它们要对每个元素重新求值子表达式，不能走「先求值实参」的普通路径 */
   if (getArrayFn(e.fn)) return evalArrayFn(e, scope, read);
 
   /* **内建函数**优先（`len` / `subsetOf`）—— 不走 helper 注册表 */
   const builtin = getBuiltinFn(e.fn);
-  if (builtin) return builtin.eval(args);
+  if (builtin) return applyProject(builtin.eval(args), e.project);
 
   const fn = helperMap()[e.fn];
   if (!fn) return undefined;
 
-  const out = fn(...args);
+  return applyProject(fn(...args), e.project);
+}
 
-  /*
-   * 取字段只存在于**模板**里的 helper 调用（`${basic(p).city}`）。
-   * flow 语句里的 `f(x).b` 已在编译期被拒绝，走不到这里。
-   */
-  if (e.project !== undefined) {
-    return out === null || out === undefined ? undefined : (out as Record<string, unknown>)[e.project];
-  }
-  return out;
+/**
+ * 取调用结果上的字段（`last(plans).endTime`）。
+ *
+ * 以前 `last(x).field` 渲染成 `[object Object]`：内建/helper 分支求值后
+ * **直接返回整个对象**，忽略了 `e.project`。现在统一在这里取字段。
+ */
+function applyProject(out: unknown, project: string | undefined): unknown {
+  if (project === undefined) return out;
+  return out === null || out === undefined ? undefined : (out as Record<string, unknown>)[project];
 }
 
 /**
@@ -522,6 +534,9 @@ function evalArrayFn(
       return arr.filter((el) => pred(el)).length;
     case "findFirst":
       return arr.find((el) => pred(el)) ?? null;
+    case "findIndex":
+      /* 找不到返回 -1（与 Python list.index 的约定一致：下标从 0 起） */
+      return arr.findIndex((el) => pred(el));
     case "sortBy": {
       /*
        * 按 `.field` 的值排序。取每个元素的键，用「两键比较」排序：

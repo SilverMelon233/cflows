@@ -376,6 +376,51 @@ export const BUILTIN_FNS: Record<string, BuiltinFn> = {
   /* ══════════════ 集合原子 ══════════════ */
 
   /**
+   * `slice(arr, start, end)` —— 数组切片（**函数形式**）。
+   *
+   * 与切片语法 `arr[start:end]` 语义相同（`end` 不含、负数从末尾、越界截断），
+   * 但 `start`/`end` 可以是**任意整数表达式**（如 `findIndex` 的结果）。
+   *
+   * 语法 `arr[i-5:i+5]` 的下标也支持表达式，但只认 `expr` 且不能省略两端之一；
+   * 函数形式更统一，且能只给 start/end 中的一个：
+   *
+   *     mid = findIndex(plans, .startTime >= now())
+   *     near = slice(plans, mid - 5, mid + 6)
+   *
+   * 返回类型跟随实参元素类型（`slice(array<T>) → array<T>`）。
+   */
+  slice: {
+    name: "slice",
+    ret: (ts) => {
+      const t = ts[0];
+      return t && t.kind === "array" ? t : null;
+    },
+    checkArgs: (ts) => {
+      if (ts.length < 1 || ts.length > 3) return `slice 需要 1~3 个参数（数组[, start[, end]]），实际 ${ts.length} 个`;
+      if (ts[0]!.kind !== "array") return `slice 的第一个参数必须是数组，实际是 ${kindName(ts[0])}`;
+      for (let i = 1; i < ts.length; i++) {
+        const t = ts[i]!;
+        /* start/end 允许 int，也允许缺省（null 表示该端不限制） */
+        if (t.kind !== "int" && t.nullish !== true) {
+          return `slice 的第 ${i + 1} 个参数必须是 int，实际是 ${kindName(t)}`;
+        }
+      }
+      return null;
+    },
+    eval: ([arr, s, e]) => {
+      if (!Array.isArray(arr)) return [];
+      const n = arr.length;
+      const norm = (v: unknown, dflt: number): number => {
+        if (typeof v !== "number" || !Number.isInteger(v)) return dflt;
+        return v < 0 ? Math.max(0, n + v) : v;
+      };
+      const start = Math.min(Math.max(norm(s, 0), 0), n);
+      const end = Math.min(Math.max(norm(e, n), 0), n);
+      return start >= end ? [] : arr.slice(start, end);
+    },
+  },
+
+  /**
    * `last(list)` —— 最后一个元素（空数组返回 null）。
    *
    * 返回类型**跟着实参走**：`last(array<int>)` → `int?`。

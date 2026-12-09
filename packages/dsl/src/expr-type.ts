@@ -21,7 +21,7 @@
 
 import type { FieldType, DerivedType } from "@silvermelon233/cflows-schema";
 import { fieldKindName, sameShape, typeAtPath, derivedAtPath, narrowDerived, getBuiltinFn, isDynamicRet } from "@silvermelon233/cflows-schema";
-import { getArrayFn } from "./array-fns.js";
+import { getArrayFn, collectProjFields, collectElemAliasFields, ELEM_ALIAS } from "./array-fns.js";
 import { toField } from "@silvermelon233/cflows-engine";
 import { getFunction } from "@silvermelon233/cflows-engine";
 import { isBoolExpr, type CondExpr, type Expr, type Pos } from "./ast.js";
@@ -331,18 +331,28 @@ export function typeOfAst(
       const b = getBuiltinFn(e.fn);
       if (b) {
         /*
-         * `ret` 可能是函数（`last(xs)` 的返回类型跟着元素类型走）。
-         * 推不出实参类型时返回 null —— 宁可漏报，不要误报。
+         * 无论返回类型是否动态，都**逐个推导实参类型** —— 这既为动态 ret
+         * （`last(xs)`）提供输入，也让实参里的类型错误（如 `map(xs, .foo)`
+         * 在标量数组上投影）通过 `report` 冒出来。早先静态 ret 直接返回，
+         * 不递归实参 → 嵌套的数组函数错误被静默吞掉。
          */
-        const ret = b.ret;
-        if (!isDynamicRet(ret)) return ret;
-        const args = [...e.args]
+        const argTypes = [...e.args]
           .sort((x, y) => Number(x.name) - Number(y.name))
-          .map((a) => typeOfAst(a.value, typeOfField, helperRet, env, aliases, report, unify));
-        if (args.some((t) => t === null)) return null;
-        const narrowed = args.map((t) => (t ? narrowDerived(t) : null));
-        if (narrowed.some((t) => t === null)) return null;
-        return ret(narrowed as FieldType[]);
+          .map((a) => typeOfAst(a.value, typeOfField, helperRet, env, aliases, report, unify, newVar));
+
+        const ret = b.ret;
+        let base: FieldType | null;
+        if (!isDynamicRet(ret)) {
+          base = ret;
+        } else {
+          if (argTypes.some((t) => t === null)) return null;
+          const narrowed = argTypes.map((t) => (t ? narrowDerived(t) : null));
+          if (narrowed.some((t) => t === null)) return null;
+          base = ret(narrowed as FieldType[]);
+        }
+        /* `last(x).field` —— 在内建返回类型上取字段 */
+        if (base && e.project !== undefined) return typeAtPath(base, e.project);
+        return base;
       }
 
       if (e.project !== undefined) {
@@ -400,37 +410,76 @@ function inferArrayFnType(
     return null;
   }
   const elem = arrT.items;
-  if (elem.kind !== "object") {
-    report(e.pos, `${e.fn} 的元素必须是对象（要用 .field 取字段）`, `实际元素是 ${fieldKindName(elem)}`);
-    return null;
-  }
 
-  /* 第 2 参必须是「作用在元素上」的投影/谓词 —— 里面应引用 .field。
-     这里只推结果类型；.field 是否合法由 checker 校验。 */
+  /*
+   * 第 2 参是「作用在元素上」的谓词/投影：
+   *   · object 元素 → 用 `.field` 投影（或 `it.field`）
+   *   · **标量元素** → 只能用 `it`（元素自身）或字面量比较（`it != ""`）
+   *
+   * 这里先推结果类型。元素字段/`it` 的合法性由 checker 校验。
+   */
   const isKey = e.fn === "map" || e.fn === "sortBy";
 
-  if (isKey) {
-    /* map/sortBy：第 2 参通常直接是 `.field`，取其字段类型 */
-    const fieldType = projFieldType(subExpr, elem);
-    if (e.fn === "map") {
-      return fieldType ? { kind: "array", items: fieldType } : null;
+  /*
+   * 把元素类型绑到「元素别名」上，供子表达式里的 `it` / `it.field` 解析。
+   * 用一个临时 env 覆盖 `it`，传给 typeOfAst（不污染外层 env）。
+   */
+  const elemEnv = {
+    ...env,
+    [ELEM_ALIAS]: { name: fieldKindName(elem), raw: elem },
+  };
+
+  /** 求子表达式类型（带 `it` 绑定）。 */
+  const subT = (): DerivedType | null =>
+    typeOfAst(subExpr, typeOfField, helperRet, elemEnv, aliases, report, unify, newVar);
+
+  /*
+   * 元素字段合法性校验（**唯一一处** —— flow 与模板都经过这里）：
+   *   object 元素 → `.field` 与 `it.field` 必须是元素真实字段
+   *   **标量元素** → 不允许取字段（`.field` / `it.field`），只能用 `it`
+   */
+  const projFields = collectProjFields(subExpr);
+  const itFields = collectElemAliasFields(subExpr);
+  if (elem.kind === "object") {
+    for (const field of [...projFields, ...itFields]) {
+      if (!(field in elem.fields)) {
+        report(
+          subExpr.pos,
+          `${e.fn} 里引用了元素不存在的字段：.${field}`,
+          `元素有：${Object.keys(elem.fields).join(", ") || "（空）"}。`,
+        );
+      }
     }
-    /* sortBy：返回原数组 */
+  } else if (projFields.length > 0 || itFields.length > 0) {
+    report(
+      subExpr.pos,
+      `${e.fn} 的元素是 ${fieldKindName(elem)}，没有字段可投影`,
+      `标量数组用元素别名 it：${e.fn}(xs, it != "")。`,
+    );
+  }
+
+  if (isKey) {
+    /* map/sortBy：投影类型。`.field` / `it.field` 取字段；`it`（map）取元素自身 */
+    if (elem.kind === "object" && subExpr.kind === "proj") {
+      const t = elem.fields[subExpr.field] ?? null;
+      if (e.fn === "map") return t ? { kind: "array", items: t } : null;
+      return arrT;
+    }
+    if (e.fn === "map") {
+      /* `map(xs, it)`（或标量数组的投影）→ 逐元素取自身类型 */
+      const t = subT();
+      return t ? { kind: "array", items: t } : null;
+    }
+    /* sortBy 的投影类型不影响结果类型 */
     return arrT;
   }
 
-  /* filter / count / findFirst：第 2 参是谓词（bool），结果类型固定 */
+  /* filter / count / findFirst / findIndex：第 2 参是谓词，结果类型固定 */
   if (e.fn === "count") return { kind: "int" };
+  if (e.fn === "findIndex") return { kind: "int" };
   if (e.fn === "filter") return arrT;
   /* findFirst → elem? */
-  return { ...elem, nullish: true };
-}
-
-/** 从 `.field` 投影里取元素字段的类型；不是单层 proj 则返回 null。 */
-function projFieldType(subExpr: Expr, elem: Extract<DerivedType, { kind: "object" }>): DerivedType | null {
-  if (subExpr.kind !== "proj") return null;
-  const t = elem.fields[subExpr.field];
-  return t ?? null;
+  return { ...(elem as object), nullish: true } as DerivedType;
 }
 
 /**
