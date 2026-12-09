@@ -20,12 +20,13 @@
 
 export * from "./ast.js";
 export { tokenize, isKw, isPunct, isName, type FlowToken } from "./lexer.js";
-export { parseFlow, parseExprCode, type ParseError } from "./parser.js";
+export { parseFlow, parseExprCode, parsePromptFns, type ParseError } from "./parser.js";
 export { astToGraph, type AstNode, type AstGraph } from "./ast-graph.js";
 export { stmtIO, producerOf, type StmtIO } from "./stmt-io.js";
 export {
   assemblePackage,
   MACROS_EXT,
+  PROMPTFNS_EXT,
   type AssembleError,
   type AssembleResult,
   type FlowPackage,
@@ -46,7 +47,8 @@ export {
   type MacrosParseError,
   type MacrosParseResult,
 } from "./macros.js";
-export { checkFlow, type CheckResult, type CheckError } from "./checker.js";
+export { checkFlow, checkPromptFns, type CheckResult, type CheckError } from "./checker.js";
+export { compilePromptFns, type PromptFnCompileResult, type PromptFnsCompileResult } from "./promptfn-compile.js";
 export { lowerFlow, type LowerResult, type LowerError, type LowerOptions } from "./lower.js";
 export { evalValue, evalCondAst, evalCode } from "./eval.js";
 export * from "./template-ast.js";
@@ -56,3 +58,20 @@ export * from "./template-ws.js";
 export * from "./preprocess.js";
 export * from "./emit.js";
 export * from "./template-check.js";
+
+export {
+  applyOp,
+  structureOf,
+  type PatchError,
+  type PatchOp,
+  type StmtNode,
+} from "./flow-patch.js";
+
+export { diffFlows, type DiffKind, type DiffLine, type NodeDiff, type FlowDiff, type FlowLike } from "./flow-diff.js";
+export {
+  isFlowFile,
+  isPromptFile,
+  isPromptFnFile,
+  isPromptMacrosFile,
+  mainFlowPath,
+} from "./file-kinds.js";

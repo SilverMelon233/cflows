@@ -419,6 +419,57 @@ export type Stmt =
   | FailStmt;
 
 /**
+ * `promptfn` —— prompt 语言定义的**可编译函数**（替代旧的 `.prompt-macros` 宏）。
+ *
+ * ## 与旧宏的区别
+ *
+ * 旧宏是纯文本替换、无类型、定义在单独 `.prompt-macros` 文件。promptfn：
+ *
+ *   - 定义在 `.flow` 里（每个 flow 自带，动态编译）
+ *   - 参数**必带类型**，且类型只能绑定已有字段（`p: input.facts`）
+ *   - 返回类型：不写 = `str`；写了也必须绑定字段（`-> input.facts`）
+ *   - 模板体 → str；表达式体 → 由声明/推断决定
+ *
+ * ## 语法
+ *
+ * ```text
+ * factLines(facts: input.facts):
+ *   '''${for f in facts}- [${f.id}] ${f.title}: ${f.value}
+ * ${endfor}'''
+ *
+ * first(facts: input.facts) -> input.facts[0]:
+ *   facts[0]
+ * ```
+ */
+export interface PromptFnStmt extends Node {
+  readonly kind: "promptfn";
+  readonly name: string;
+  /** 参数：名字 + **绑定的数据源字段**（类型与之相同，如 `input.facts`）。 */
+  readonly params: readonly PromptFnParam[];
+  /**
+   * 返回类型绑定。`null` = 默认 str（仅模板体合法）。
+   * 非 null 时是一个字段路径（可带 `[0]` 取元素类型，如 `input.facts[0]`）。
+   */
+  readonly returnBind: string | null;
+  /** 返回类型绑定所在的源码位置（报错用）。 */
+  readonly returnPos: Pos | null;
+  /** 函数体：模板体（`kind:"template"`）或表达式体（任意 Expr）。 */
+  readonly body: PromptFnBody;
+}
+
+export interface PromptFnParam {
+  readonly name: string;
+  /** 绑定的数据源字段路径（可带 `[0]` 取元素类型）。 */
+  readonly bind: string;
+  readonly pos: Pos;
+}
+
+/** 函数体：模板体（渲染成 str）或表达式体（求值，类型随声明）。 */
+export type PromptFnBody =
+  | { readonly kind: "template"; readonly body: string; readonly pos: Pos }
+  | { readonly kind: "expr"; readonly value: Expr; readonly pos: Pos };
+
+/**
  * `prompt_macro planLine(plan) { ... }` —— **模板局部函数定义**。
  *
  * ## 为什么是顶层语句

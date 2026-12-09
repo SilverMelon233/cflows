@@ -354,6 +354,8 @@ export const StoredFlowSchema = z.object({
         name: z.string(),
         params: z.array(z.string()),
         body: z.string(),
+        /** 表达式体 promptfn：body 为空、按此表达式求值（模板体用 body）。 */
+        exprBody: z.string().optional(),
       }),
     )
     .optional(),

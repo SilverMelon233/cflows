@@ -41,6 +41,8 @@
 
 import { expandUse, type ExpandError, type ExpandResult, type FileReader } from "./preprocess.js";
 import { parseMacros, type MacroDef, type MacrosParseError } from "./macros.js";
+import { parsePromptFns } from "./parser.js";
+import type { PromptFnStmt } from "./ast.js";
 import { findInlineText } from "./inline-text.js";
 
 /** 包里的一个文件（路径相对于包根，用 `/` 分隔）。 */
@@ -68,8 +70,10 @@ export interface AssembleResult {
   readonly source: string;
   /** 行号 → 来源文件的映射（报错定位用）。 */
   readonly origins: ExpandResult["origins"];
-  /** 从 `<name>.prompt-macros` 解析出的宏表。 */
+  /** 已废弃：宏表恒为空（宏被 promptfn 取代）。 */
   readonly macros: readonly MacroDef[];
+  /** 从 `<name>.promptfn` 解析出的 prompt 函数定义（顺序无关）。 */
+  readonly promptFns: readonly PromptFnStmt[];
   readonly errors: readonly AssembleError[];
 }
 
@@ -99,6 +103,9 @@ function stemOf(path: string): string {
  */
 export const MACROS_EXT = "prompt-macros";
 
+/** prompt 函数文件扩展名：`<flow名>.promptfn`。 */
+export const PROMPTFNS_EXT = "promptfn";
+
 /**
  * 把一个包装配成「展开后的单文件源码 + 宏表」。
  *
@@ -125,6 +132,7 @@ export function assemblePackage(pkg: FlowPackage): AssembleResult {
       source: "",
       origins: [],
       macros: [],
+      promptFns: [],
       errors: [
         {
           file: null,
@@ -137,15 +145,32 @@ export function assemblePackage(pkg: FlowPackage): AssembleResult {
     };
   }
 
-  /* ── ② 宏文件 ── */
-  let macros: readonly MacroDef[] = [];
+  /*
+   * ── ② `.prompt-macros` 文件已废弃 ──
+   *
+   * 宏机制被 **promptfn（.flow 内定义的带类型函数）** 取代。
+   * 若包内仍有 `.prompt-macros` 文件，报一条迁移错误，而不是静默忽略。
+   */
+  const macros: readonly MacroDef[] = [];
   const macrosPath = `${pkg.name}.${MACROS_EXT}`;
-  const macrosSrc = byPath.get(macrosPath);
-  if (macrosSrc !== undefined) {
-    const parsed = parseMacros(macrosSrc);
-    macros = parsed.macros;
+  if (byPath.has(macrosPath)) {
+    errors.push({
+      file: macrosPath,
+      line: 1,
+      message:
+        ".prompt-macros 已废弃 —— 改用 .promptfn 文件里的 promptfn 定义（带类型）。",
+    });
+  }
+
+  /* ── ②.5 `.promptfn` 文件：prompt 函数定义（顺序无关）── */
+  let promptFns: readonly PromptFnStmt[] = [];
+  const promptFnsPath = `${pkg.name}.${PROMPTFNS_EXT}`;
+  const promptFnsSrc = byPath.get(promptFnsPath);
+  if (promptFnsSrc !== undefined) {
+    const parsed = parsePromptFns(promptFnsSrc);
+    promptFns = parsed.fns;
     for (const e of parsed.errors) {
-      errors.push({ file: macrosPath, ...toAssembleError(e) });
+      errors.push({ file: promptFnsPath, line: e.line, message: e.message });
     }
   }
 
@@ -230,7 +255,7 @@ export function assemblePackage(pkg: FlowPackage): AssembleResult {
     }
   }
 
-  return { source: expanded.source, origins: expanded.origins, macros, errors };
+  return { source: expanded.source, origins: expanded.origins, macros, promptFns, errors };
 }
 
 function toAssembleError(e: MacrosParseError): { line: number; message: string } {

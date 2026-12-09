@@ -73,8 +73,16 @@ export interface TemplateCheckContext {
   readonly fieldType: (path: string) => FieldType | null;
   /** `.format(name = expr)` 声明的别名（名字 → 类型）。 */
   readonly aliases?: ReadonlyMap<string, FieldType>;
-  /** 宏表（`.flow` 顶层 `prompt_macro` 定义）。 */
+  /** 宏表（兼容期保留）。 */
   readonly macros?: ReadonlyMap<string, unknown>;
+  /**
+   * prompt 函数表（`.flow` 里的 `promptfn` 定义）。
+   * 每个：参数类型（供校验实参）+ 返回类型（供推出调用类型）。
+   */
+  readonly promptFns?: ReadonlyMap<
+    string,
+    { readonly params: readonly FieldType[]; readonly ret: FieldType }
+  >;
 }
 
 /**
@@ -203,6 +211,35 @@ function helperRefIssues(
             message: bad,
           });
         }
+      }
+      continue;
+    }
+
+    /*
+     * **prompt 函数**（`promptfn`）—— 有声明类型，按位置校验实参。
+     */
+    const pf = ctx.promptFns?.get(call.helper);
+    if (pf) {
+      if (call.args.length !== pf.params.length) {
+        out.push({
+          line: startPos.line + (call.pos?.line ?? 1) - 1,
+          column: call.pos?.column ?? startPos.column,
+          message: `promptfn ${call.helper} 需要 ${pf.params.length} 个参数，模板传了 ${call.args.length} 个`,
+        });
+      } else {
+        call.args.forEach((arg, i) => {
+          if (!arg.field) return; /* 子表达式：跳过（推不出） */
+          const got = ctx.fieldType(arg.field);
+          const want = pf.params[i]!;
+          if (got && !sameShape(ignoreNullishField(got), ignoreNullishField(want))) {
+            out.push({
+              line: startPos.line + (call.pos?.line ?? 1) - 1,
+              column: call.pos?.column ?? startPos.column,
+              message: `promptfn ${call.helper} 的第 ${i + 1} 个参数类型不符`,
+              hint: `要 ${fieldKindName(want)}，实际是 ${fieldKindName(got)}。`,
+            });
+          }
+        });
       }
       continue;
     }
@@ -342,6 +379,9 @@ function exprType(
   };
 
   const helperRet = (name: string): FieldType | null => {
+    /* prompt 函数优先：返回类型已知 */
+    const pf = ctx.promptFns?.get(name);
+    if (pf) return pf.ret;
     const ht = helperTypeOf(name).unwrapOr(helperTypesAll().get(name));
     return ht ? fromZod(ht.returns as never) : null;
   };

@@ -323,3 +323,4 @@ export function fieldTypesForEditor(): Array<{
     { kind: "object", label: "对象", description: "一组命名字段。可嵌套任意类型", acceptsChildren: true },
   ];
 }
+

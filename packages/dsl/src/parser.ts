@@ -35,6 +35,9 @@ import type {
   TypeExpr,
   ArithExpr,
   FieldRef,
+  PromptFnStmt,
+  PromptFnParam,
+  PromptFnBody,
 } from "./ast.js";
 import type { FlowToken } from "./lexer.js";
 
@@ -167,6 +170,117 @@ class FlowParser extends EmbeddedActionsParser {
     if (isKw(this.LA(1), "if")) return this.subTyped<IfStmt>(this.ifStmt);
     if (isKw(this.LA(1), "fail")) return this.subTyped<FailStmt>(this.failStmt);
     return this.subTyped<AssignStmt>(this.assignStmt);
+  });
+
+  /**
+   * `.promptfn` 文件的入口：解析一串 `promptfn` 定义直到 EOF。
+   *
+   * promptfn **不是 `.flow` 语句** —— 它在独立文件 `<flow名>.promptfn` 里，
+   * 每行以 `promptfn` 关键字开头。这个入口单独解析它，互不干扰。
+   */
+  public promptFnFile = this.RULE("promptFnFile", (): PromptFnStmt[] => {
+    const fns: PromptFnStmt[] = [];
+    while (!this.isAtEnd()) {
+      /* 允许空语句（多余 `;`） */
+      if (isPunct(this.LA(1), "Semicolon")) {
+        this.CONSUME(SemicolonTok);
+        continue;
+      }
+      fns.push(this.subTyped<PromptFnStmt>(this.promptFnStmt));
+    }
+    return fns;
+  });
+
+  /**
+   * `promptfn name(p: 类型, q: 类型) -> 返回类型: 函数体`
+   *
+   * 返回类型省略 = str（只能配模板体）。函数体是 `'''...'''` 模板或单个表达式。
+   */
+  private promptFnStmt = this.RULE("promptFnStmt", (): PromptFnStmt => {
+    const kw = this.CONSUME(IdentTok); /* promptfn */
+    const nameTok = this.CONSUME2(IdentTok);
+    this.CONSUME(LParenTok);
+    const params: PromptFnParam[] = [];
+    if (!isPunct(this.LA(1), "RParen")) {
+      params.push(this.subTyped<PromptFnParam>(this.promptFnParam));
+      while (isPunct(this.LA(1), "Comma")) {
+        this.CONSUME(CommaTok);
+        if (isPunct(this.LA(1), "RParen")) break;
+        params.push(this.subTyped<PromptFnParam>(this.promptFnParam));
+      }
+    }
+    this.CONSUME(RParenTok);
+
+    /* 可选返回绑定：`-> 字段[.路径]` */
+    let returnBind: string | null = null;
+    let returnPos: Pos | null = null;
+    if (isPunct(this.LA(1), "Arrow")) {
+      this.CONSUME(ArrowTok);
+      const r = this.subTyped<{ path: string; pos: Pos }>(this.bindRef);
+      returnBind = r.path;
+      returnPos = r.pos;
+    }
+
+    this.CONSUME(ColonTok);
+
+    /* 函数体：`'''` 开头是模板体；否则单个表达式 */
+    let body: PromptFnBody;
+    if (isPunct(this.LA(1), "TripleTemplate")) {
+      const t = this.subTyped<Expr>(this.templateExpr);
+      body = { kind: "template", body: (t as Extract<Expr, { kind: "template" }>).body, pos: t.pos };
+    } else {
+      const e = this.subTyped<Expr>(this.expr);
+      body = { kind: "expr", value: e, pos: e.pos };
+    }
+    /* 定义末尾可选分号 */
+    if (isPunct(this.LA(1), "Semicolon")) this.CONSUME(SemicolonTok);
+
+    return {
+      kind: "promptfn",
+      name: nameTok.image,
+      params,
+      returnBind,
+      returnPos,
+      body,
+      pos: posOf(kw),
+    };
+  });
+
+  /** 参数：`name: 字段路径` */
+  private promptFnParam = this.RULE("promptFnParam", (): PromptFnParam => {
+    const nameTok = this.CONSUME(IdentTok);
+    this.CONSUME(ColonTok);
+    const bind = this.subTyped<{ path: string; pos: Pos }>(this.bindRef);
+    return { name: nameTok.image, bind: bind.path, pos: posOf(nameTok) };
+  });
+
+  /**
+   * 字段绑定引用：`input.facts`、`input.answerRecords.questions[0]`。
+   *
+   * 只在 promptfn 的「参数类型 / 返回类型」位置使用 —— 表示「类型与这里
+   * 指向的字段相同」。`[0]` 表示取该数组的元素类型。
+   */
+  private bindRef = this.RULE("bindRef", (): { path: string; pos: Pos } => {
+    const start = this.CONSUME(IdentTok);
+    let path = start.image;
+    let isArrayElem = false;
+    for (;;) {
+      if (isPunct(this.LA(1), "Dot") && isPunct(this.LA(2), "Identifier")) {
+        this.CONSUME(DotTok);
+        path += "." + this.CONSUME2(IdentTok).image;
+        continue;
+      }
+      if (isPunct(this.LA(1), "LBracket")) {
+        /* 只支持 [0]：取元素类型 */
+        this.CONSUME(LBracketTok);
+        this.CONSUME(NumberLiteralTok);
+        this.CONSUME(RBracketTok);
+        isArrayElem = true;
+        continue;
+      }
+      break;
+    }
+    return { path: isArrayElem ? `${path}[]` : path, pos: posOf(start) };
   });
 
   
@@ -1070,6 +1184,7 @@ const StringLiteralTok = byName("StringLiteral");
 const NumberLiteralTok = byName("NumberLiteral");
 const TemplateLiteralTok = byName("TemplateLiteral");
 const TripleTemplateTok = byName("TripleTemplate");
+const ArrowTok = byName("Arrow");
 
 /* ══════════════ 辅助函数 ══════════════ */
 
@@ -1231,6 +1346,42 @@ function findPromptMacroLines(source: string): number[] {
     if (/^[ \t]*prompt_macro\b/.test(lines[i]!)) out.push(i + 1);
   }
   return out;
+}
+
+/**
+ * 解析 `.promptfn` 源码 → promptfn 定义数组。
+ *
+ * 每个定义以 `promptfn` 关键字开头。文件里可以有多个，**顺序无关**
+ * （调用关系由 checker 先收集全部签名再检查函数体）。
+ */
+export function parsePromptFns(source: string): {
+  fns: readonly PromptFnStmt[];
+  errors: readonly ParseError[];
+} {
+  const { tokens, errors: lexErrors } = tokenizeCached(source);
+  const errors: ParseError[] = lexErrors.map((e) => ({
+    line: e.line,
+    column: e.column,
+    message: e.message,
+  }));
+  if (errors.length > 0) return { fns: [], errors };
+
+  parserInstance.input = tokens as never;
+  parserInstance.semanticErrors.length = 0;
+  const fns = parserInstance.promptFnFile();
+
+  errors.push(...parserInstance.semanticErrors);
+  for (const e of parserInstance.errors) {
+    const tok = e.token;
+    errors.push({
+      line: tok?.startLine ?? 1,
+      column: tok?.startColumn ?? 1,
+      message: e.message,
+    });
+  }
+  parserInstance.errors = [];
+
+  return { fns: errors.length > 0 ? [] : fns, errors };
 }
 
 /* 避免循环导入：这里直接引 lexer 的 tokenize */

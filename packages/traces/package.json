@@ -1,6 +1,6 @@
 {
   "name": "@silvermelon233/cflows-traces",
-  "version": "0.0.46",
+  "version": "0.1.0",
   "description": "cflows trace format: type definitions and (de)serialization",
   "license": "MIT",
   "type": "module",

@@ -41,6 +41,7 @@ import type {
   IfStmt,
   Pos,
   Stmt,
+  PromptFnStmt,
 } from "./ast.js";
 
 /* ══════════════ 配置 ══════════════ */
@@ -377,6 +378,16 @@ function stmt(s: Stmt, depth: number, ctx: EmitCtx): string[] {
     case "if":
       return ifStmt(s, depth, ctx, pad);
   }
+}
+
+/** `promptfn name(params) -> ret: body` */
+function promptFnStmt(s: PromptFnStmt, depth: number, ctx: EmitCtx, pad: string): string[] {
+  const params = s.params.map((p) => `${p.name}: ${p.bind}`).join(", ");
+  const ret = s.returnBind ? ` -> ${s.returnBind}` : "";
+  if (s.body.kind === "template") {
+    return [`${pad}promptfn ${s.name}(${params})${ret}:`, `${pad}  '''${s.body.body}'''`];
+  }
+  return [`${pad}promptfn ${s.name}(${params})${ret}: ${expr(s.body.value, 0, ctx)}`];
 }
 
 /**

@@ -27,10 +27,12 @@
  */
 
 import type { FieldType } from "@silvermelon233/cflows-schema";
+import type { PromptFnStmt } from "./ast.js";
 import type { StoredFlow, StoredNode } from "@silvermelon233/cflows-schema";
 import { getBuiltinFn, resolveInTable, type Cond } from "@silvermelon233/cflows-schema";
 import { getFunction } from "@silvermelon233/cflows-engine";
 import { unencodableIn } from "./cond-encodable.js";
+import { exprToSource } from "./emit.js";
 import { isBoolExpr, isFieldRef, isLiteralExpr, literalValueOf as literalValOf } from "./ast.js";
 
 import type {
@@ -63,7 +65,14 @@ export interface LowerOptions {
    * 宏是纯文本替换：不产生节点，只随 StoredFlow 一起存下来供渲染期查表。
    * 见 `macros.ts` 与 `parseMacros()`。
    */
-  readonly macros?: readonly { readonly name: string; readonly params: readonly string[]; readonly body: string }[];
+  readonly macros?: readonly {
+    readonly name: string;
+    readonly params: readonly string[];
+    readonly body: string;
+    readonly exprBody?: string;
+  }[];
+  /** prompt 函数定义（来自 `<flow名>.promptfn` 独立文件，顺序无关）。 */
+  readonly promptFns?: readonly PromptFnStmt[];
 }
 
 export interface LowerResult {
@@ -73,7 +82,10 @@ export interface LowerResult {
    *
    * 宏不产生节点（纯文本替换），所以单独返回，由调用方交给模板渲染器。
    */
-  readonly macros: ReadonlyMap<string, { readonly name: string; readonly params: readonly string[]; readonly body: string }>;
+  readonly macros: ReadonlyMap<
+    string,
+    { readonly name: string; readonly params: readonly string[]; readonly body: string; readonly exprBody?: string }
+  >;
   readonly errors: readonly LowerError[];
 }
 
@@ -138,7 +150,7 @@ function camelOf(field: string): string {
 class Lowerer {
   /** 宏表：`helper name(params) ...` 定义，交给运行期查表。 */
   /** 宏表（由 `.prompt-macros` 文件注入，不是从 `.flow` 语句收集的）。 */
-  private readonly macros: Map<string, { name: string; params: readonly string[]; body: string }>;
+  private readonly macros: Map<string, { name: string; params: readonly string[]; body: string; exprBody?: string }>;
   /**
    * 响应字段：`output.x` → 真实产出它的内部字段。
    *
@@ -161,7 +173,10 @@ class Lowerer {
   ) {
     /* 宏由 `<flow名>.prompt-macros` 注入 —— `.flow` 里不再有宏定义语句 */
     this.macros = new Map(
-      (opts.macros ?? []).map((m) => [m.name, { name: m.name, params: [...m.params], body: m.body }]),
+      (opts.macros ?? []).map((m) => [
+        m.name,
+        { name: m.name, params: [...m.params], body: m.body, ...(m.exprBody !== undefined ? { exprBody: m.exprBody } : {}) },
+      ]),
     );
   }
 
@@ -736,6 +751,24 @@ class Lowerer {
   /* ── 入口 ── */
 
   run(file: FlowFile): LowerResult {
+    /* prompt 函数 → 并入 macros 表（运行期渲染/求值查表）；不产生节点 */
+    for (const s of this.opts.promptFns ?? []) {
+      if (this.macros.has(s.name)) {
+        this.err(s.pos, `promptfn ${s.name} 与已有宏/函数重名`);
+        continue;
+      }
+      const params = s.params.map((p) => p.name);
+      if (s.body.kind === "template") {
+        this.macros.set(s.name, { name: s.name, params, body: s.body.body });
+      } else {
+        const srcR = exprToSource(s.body.value);
+        if (srcR.isErr()) {
+          this.err(s.body.pos, `promptfn ${s.name} 的表达式体无法转成源码：${srcR.error}`);
+          continue;
+        }
+        this.macros.set(s.name, { name: s.name, params, body: "", exprBody: srcR.value });
+      }
+    }
     for (const s of file.stmts) this.lowerStmt(s, undefined);
 
     if (this.errors.length > 0) return { flow: null, macros: this.macros, errors: this.errors };

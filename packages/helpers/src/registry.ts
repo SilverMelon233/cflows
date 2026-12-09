@@ -297,6 +297,17 @@ export function defineHelper<F extends (...args: never[]) => unknown>(
   return fn;
 }
 
+/**
+ * **`defineBuiltin`** —— 内置函数注册（新名）。
+ *
+ * 旧名 `defineHelper` 的语义已改为「内置函数」：
+ * TS 写的、全局可用的模板函数。与之并列的是用 prompt 语言定义的 `promptfn`
+ * （每个 flow 自带，动态编译）。
+ *
+ * 保留 `defineHelper` 作为弃用别名，避免生态里已有调用突然断。
+ */
+export const defineBuiltin = defineHelper;
+
 /** 已注册的 helper 名字（供发布期校验模板引用）。 */
 export function helperNames(): string[] {
   return [...helperRegistry.keys()];

@@ -60,6 +60,11 @@ export interface MacroDef {
   readonly name: string;
   readonly params: readonly string[];
   readonly body: string;
+  /**
+   * 表达式体 promptfn：body 为空字符串时，改按这个表达式求值。
+   * （模板体 promptfn 用 `body`；表达式体用 `exprBody`。）
+   */
+  readonly exprBody?: string;
 }
 
 export interface TemplateDeps {
@@ -133,6 +138,14 @@ export function checkTemplate(
               if (t) argTypes[param] = t;
             });
 
+            if (macro.exprBody !== undefined) {
+              /* 表达式体：当插值查类型（形参已绑定 argTypes） */
+              const r = deps.typeOf(macro.exprBody, { ...env, ...argTypes });
+              if (!r) {
+                issues.push({ ...abs(n.pos), message: `promptfn ${macro.name} 的表达式体无法解析` });
+              }
+              continue;
+            }
             const parsed = parseTemplate(macro.body, n.pos);
             if (!parsed.ast) {
               issues.push({ ...abs(n.pos), message: `宏 ${macro.name} 的函数体解析失败` });
@@ -275,6 +288,10 @@ export function renderTemplate(
             const src = call.args[k];
             bound[param] = src === undefined ? undefined : deps.evalExpr(src, scope);
           });
+          if (macro.exprBody !== undefined) {
+            const v = deps.evalExpr(macro.exprBody, bound);
+            return v === undefined || v === null ? "" : String(v);
+          }
           const parsed = parseTemplate(macro.body);
           if (!parsed.ast) return "";
           expanding.add(macro.name);

@@ -50,28 +50,15 @@ test("包：包根目录下的 .prompt 也自动挂载", () => {
   assert.match(r.source, /prompt\.sys = prompt '''根目录模板''';/);
 });
 
-test("包：同名 .prompt-macros 被解析成宏表", () => {
+test("包：.prompt-macros 已废弃 → 报迁移错误，不产出宏", () => {
   const r = assemblePackage(
     pkg({
       "demo.flow": MAIN,
-      "demo.prompt-macros": `factLines(fs) '''- \${fs}'''`,
+      "demo.prompt-macros": "factLines(fs) '''- x'''",
     }),
   );
-  assert.deepEqual(r.errors, []);
-  assert.equal(r.macros.length, 1);
-  assert.equal(r.macros[0]!.name, "factLines");
-});
-
-test("包：宏体里的 ${...} 原样保留（宏不是 flow 语法的一部分）", () => {
-  const body = "- ${f.title}: ${f.value}";
-  const r = assemblePackage(
-    pkg({
-      "demo.flow": MAIN,
-      "demo.prompt-macros": `factLines(f) '''${body}'''`,
-    }),
-  );
-  assert.deepEqual(r.errors, []);
-  assert.equal(r.macros[0]!.body, body);
+  assert.equal(r.macros.length, 0);
+  assert.ok(r.errors.some((e) => /prompt-macros 已废弃/.test(e.message)));
 });
 
 /* ══════════════ ② 错误 ══════════════ */
