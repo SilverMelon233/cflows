@@ -363,22 +363,3 @@ export const StoredFlowSchema = z.object({
 });
 
 export type StoredFlow = z.infer<typeof StoredFlowSchema>;
-
-
-/**
- * 校验字段路径是否都以已声明的根字段开头。
- *
- * 纯数据校验，不涉及存储 —— 所以留在 cflows 里。
- */
-export function validateFieldPaths(
-  table: ReadonlyMap<string, unknown>,
-  paths: readonly string[],
-): string[] {
-  const roots = new Set([...table.keys()].map((k) => k.split(".")[0]!));
-  const bad: string[] = [];
-  for (const p of paths) {
-    const root = p.split(".")[0]!;
-    if (!roots.has(root) && !p.startsWith("output.")) bad.push(p);
-  }
-  return bad;
-}
