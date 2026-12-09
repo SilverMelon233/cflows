@@ -773,7 +773,6 @@ class FlowParser extends EmbeddedActionsParser {
 
   private typeAtom = this.RULE("typeAtom", (): TypeExpr => {
     const tok = this.LA(1);
-    const p = posOf(tok);
 
     /* [T] */
     if (isPunct(tok, "LBracket")) {
