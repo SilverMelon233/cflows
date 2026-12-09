@@ -18,6 +18,7 @@
 
 import { parseTemplate, type TplNode } from "./template-ast.js";
 import { parseExprCode } from "./parser.js";
+import { ELEM_ALIAS } from "./array-fns.js";
 import type { Expr, CondExpr, Pos } from "./ast.js";
 
 /** 抽出模板里所有字段路径引用（含局部变量名，由调用方过滤）。 */
@@ -36,6 +37,8 @@ export function templateFieldRefs(body: string): string[] {
  */
 export function templateLocalNames(body: string): Set<string> {
   const out = new Set<string>();
+  /* 元素别名 `it` 永远算「局部名」—— 它不是 world 字段 */
+  out.add(ELEM_ALIAS);
   const parsed = parseTemplate(body);
   if (!parsed.ast) return out;
   collectLocals(parsed.ast.nodes, out);
@@ -100,6 +103,11 @@ function collectCode(code: string, out: Set<string>): void {
 function collectFrom(e: Expr | CondExpr, out: Set<string>): void {
   switch (e.kind) {
     case "field":
+      /*
+       * 元素别名 `it` / `it.field`（数组函数谓词里引用当前元素）**不是 world
+       * 字段**，不能进 prompt 节点的 inputs —— 否则会要求一个没人产出的 `it`。
+       */
+      if (e.path.split(".")[0] === ELEM_ALIAS) return;
       out.add(e.path);
       return;
 
