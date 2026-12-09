@@ -60,10 +60,11 @@ export interface LowerOptions {
   /** 检查器的产出（类型表 + 各字段的产出位置）。 */
   readonly checked: CheckResult;
   /**
-   * 模板宏表 —— 来自同名的 `.prompt-macros` 文件（**不在 `.flow` 里定义**）。
+   * promptfn 表（运行时称「宏表」，沿用 `StoredFlow.macros` 字段名）——
+   * 来自 `.promptfn` 文件里的 `promptfn` 定义。
    *
-   * 宏是纯文本替换：不产生节点，只随 StoredFlow 一起存下来供渲染期查表。
-   * 见 `macros.ts` 与 `parseMacros()`。
+   * promptfn 是带类型的模板函数：不产生节点，只随 StoredFlow 一起存下来
+   * 供渲染期查表。定义在 dsl 的 `parser.ts` / `checker.ts`（`PromptFnStmt`）。
    */
   readonly macros?: readonly {
     readonly name: string;
