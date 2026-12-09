@@ -138,9 +138,16 @@ if !(input.score >= 60): output.label = "lo";
 `);
   const r = await run(flow, { input: { score: 60, name: "x" } });
   assert.ok(r.isOk());
-  /* 恰好一个 output 节点执行（write-once 保证不会两个都写） */
-  const executedOutputs = r.value.executed.filter((id) => id.startsWith("output"));
-  assert.equal(executedOutputs.length, 1);
+  /*
+   * 互斥：恰有一个分支写入 output.label（write-once 保证不会两个都写）。
+   *
+   * output 改为**虚拟端点**后不再有 `output.*` 节点，写 output.label 的是
+   * 两个 assign 节点（`setOutputLabel` / `setOutputLabel2`）。所以这里
+   * 按「有几个 assign 节点执行了」来断言互斥，而不是看 id 前缀。
+   */
+  const executedAssigns = r.value.executed.filter((id) => id.startsWith("setOutputLabel"));
+  assert.equal(executedAssigns.length, 1, "恰有一个分支执行");
+  assert.equal(r.value.fields["output.label"], "hi", "score=60 命中的是 >=60 那支");
 });
 
 /* ══════════════ 模板 ══════════════ */

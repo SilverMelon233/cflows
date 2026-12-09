@@ -13,8 +13,8 @@
   "scripts": {
     "build": "npm run build --workspaces --if-present",
     "check": "npm run check --workspaces --if-present",
-    "test": "node --test packages/*/test/*.test.ts || true",
-    "test:all": "tsx --test packages/*/test/*.test.ts"
+    "test": "tsx --test packages/*/test/*.test.ts",
+    "test:all": "tsx --test packages/*/test/*.test.ts integration/*.test.ts"
   },
   "devDependencies": {
     "tsx": "^4.19.2",
