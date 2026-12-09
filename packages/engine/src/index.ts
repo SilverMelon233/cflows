@@ -37,7 +37,7 @@ export {
 export { buildNodes, materialize, deriveInputs, deriveOutputs, type MaterializeContext } from "./materialize.js";
 export * from "./nodes.js";
 export * from "./world.js";
-export * from "./store.js";
+export type { StoredFlow, StoredNode } from "./store.js";
 export * from "./verify.js";
 export * from "./to-declared.js";
 /* 覆盖证明的四个入口：宿主做发布校验时可能想单独调用 */
