@@ -51,7 +51,6 @@ import type { Pos } from "./ast.js";
 import { parseTemplate } from "./template-ast.js";
 import { checkTemplate, type TemplateIssue } from "./template-render.js";
 import { parseExprCode } from "./parser.js";
-import { checkCond, type CondIssue } from "@silvermelon233/cflows-schema";
 import { checkCondExpr } from "./cond-semantics.js";
 import { helperTypeOf, helperTypesAll } from "@silvermelon233/cflows-helpers";
 import { templateHelperCalls } from "./template-refs.js";
@@ -462,30 +461,6 @@ function templateCondIssues(
   ];
 }
 
-
-function describeCondIssue(i: CondIssue): { message: string; hint?: string } {
-  switch (i.kind) {
-    case "operator-wrong-type":
-      return {
-        message: `算子 ${i.op} 不适用于 ${i.actual} 类型的字段`,
-        hint: `它只接受：${i.allowed.join(", ")}。`,
-      };
-    case "null-unguarded":
-      return {
-        message: `可空字段参与比较但未排除 null：${i.field}`,
-        hint: `写 ${i.field}! 表示「非空时才满足」。`,
-      };
-    case "useless-null-compare":
-      return {
-        message: `${i.field} 不可空，与 null 比较恒为 ${i.op === "eq" ? "假" : "真"}`,
-      };
-    case "literal-out-of-domain":
-      return {
-        message: `字面量 ${i.literal} 不在 ${i.field} 的取值范围内`,
-        hint: `可选：${i.allowed.join(" | ")}。`,
-      };
-  }
-}
 
 /* ══════════════ 小工具 ══════════════ */
 

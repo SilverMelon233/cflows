@@ -47,7 +47,6 @@ import { z as zod } from "zod";
 import { typeAtPath, resolveInTable, sameShape, fieldKindName, ignoreNullishField } from "@silvermelon233/cflows-schema";
 import { TypeEnv, getBuiltinFn, isBuiltinFn, isDynamicRet } from "@silvermelon233/cflows-schema";
 import { toField } from "@silvermelon233/cflows-engine";
-import { checkCond, type CondIssue } from "@silvermelon233/cflows-schema";
 import { unencodableIn } from "./cond-encodable.js";
 import { fromJsonSchema } from "@silvermelon233/cflows-schema";
 import { getFunction } from "@silvermelon233/cflows-engine";
@@ -1694,35 +1693,6 @@ export function checkPromptFns(
   contract?: FlowContract,
 ): CheckResult {
   return new Checker(contract, "input", [], promptFnDefs).checkPromptFnsOnly();
-}
-
-/**
- * 把 `CondIssue` 转成模板检查能用的文案。
- *
- * 提示语与 `compile.ts` 的 `describeCompileError` 对齐 —— 同一个问题在
- * `if` 语句和模板里应当给出同样的解释。
- */
-function describeCondIssue(i: CondIssue): { message: string; hint?: string } {
-  switch (i.kind) {
-    case "null-unguarded":
-      return {
-        message: `可空字段参与 ${i.op} 前必须排除 null：${i.field}`,
-        hint: `写成 ${i.field}! 表示「非空才比较」——运行期若为 null，这个分支直接不成立。`,
-      };
-    case "useless-null-compare":
-      return {
-        message: `字段 ${i.field} 不是可空类型，和 null 比较恒为假`,
-        hint: "删掉这个条件，或确认字段类型是否该声明为可空。",
-      };
-    case "operator-wrong-type":
-      return {
-        message: `算子 ${i.op} 不适用于 ${i.field}（实际 ${i.actual}，只接受 ${i.allowed.join(" / ")}）`,
-      };
-    case "literal-out-of-domain":
-      return {
-        message: `字面量 ${i.literal} 不在 ${i.field} 的取值范围内（只允许 ${i.allowed.join(" / ")}）`,
-      };
-  }
 }
 
 /* ══════════════ 外部操作识别 ══════════════ */
