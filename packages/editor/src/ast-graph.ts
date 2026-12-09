@@ -17,33 +17,33 @@
 import dagre from "@dagrejs/dagre";
 
 export interface AstNodeDTO {
-  id: string;
-  kind: "prompt" | "llm" | "call" | "expr" | "value" | "fail";
-  label: string;
-  detail: string;
+  readonly id: string;
+  readonly kind: "prompt" | "llm" | "call" | "expr" | "value" | "fail";
+  readonly label: string;
+  readonly detail: string;
   /** 这条语句所属的 if 条件源码（`null` = 无条件）。 */
-  cond: string | null;
-  editable: string[];
+  readonly cond: string | null;
+  readonly editable: readonly string[];
 }
 
 /** `if` 条件的索引（每个 if 只管一条语句）。 */
 export interface AstCondDTO {
-  stmtId: string;
-  cond: string;
+  readonly stmtId: string;
+  readonly cond: string;
 }
 
 /** 数据依赖边：`from` 产出的字段被 `to` 读取。 */
 export interface AstDepDTO {
-  from: string;
-  to: string;
-  fields: string[];
+  readonly from: string;
+  readonly to: string;
+  readonly fields: readonly string[];
 }
 
 export interface AstGraphDTO {
-  nodes: AstNodeDTO[];
-  conds: AstCondDTO[];
+  readonly nodes: readonly AstNodeDTO[];
+  readonly conds: readonly AstCondDTO[];
   /** 数据依赖（字段产销）。与执行顺序是两回事。 */
-  deps?: AstDepDTO[];
+  readonly deps?: readonly AstDepDTO[];
 }
 
 /** 框架无关的流程图节点（渲染层自行加框架特有的字段）。 */

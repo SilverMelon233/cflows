@@ -1,6 +1,6 @@
 {
   "name": "@silvermelon233/cflows-editor",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "private": false,
   "type": "module",
   "description": "cflows 编辑器的框架无关内核：编辑器 API 契约 + AST 图布局（无 Svelte 依赖，浏览器可跑）",
