@@ -70,6 +70,8 @@ import type {
 export interface CheckError {
   readonly line: number;
   readonly column: number;
+  /** 来自哪个文件（多文件包；单文件为 undefined）。 */
+  readonly file?: string | null;
   readonly message: string;
   /** 修复建议（可选）。 */
   readonly hint?: string;
@@ -187,6 +189,7 @@ class Checker {
     this.errors.push({
       line: at.line,
       column: at.column,
+      ...(at.file !== undefined ? { file: at.file } : {}),
       message,
       ...(hint ? { hint } : {}),
       ...(code ? { code } : {}),
@@ -1364,7 +1367,7 @@ class Checker {
         t.pos,
       );
       for (const i of issues) {
-        this.err({ line: i.line, column: i.column }, i.message, i.hint);
+        this.err({ line: i.line, column: i.column, ...(i.file !== undefined ? { file: i.file } : {}) }, i.message, i.hint);
       }
     }
   }

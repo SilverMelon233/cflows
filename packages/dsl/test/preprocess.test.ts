@@ -103,8 +103,12 @@ test("行号映射：内容行归到被引用的文件", () => {
   /*
    * 第 1 行是 `p.s = prompt '''第一行`（内容首行拼在引号后）
    * 第 2 行是 `第二行''';`
+   *
+   * 首行归属到**被引用文件第 1 行**：`prompt.x = prompt '''` 前缀是合成的，
+   * 真正的内容来自 `sys.md:1`。模板正文起点的位置因此能回溯到 `.md`，
+   * 报错行号才准（否则会误指到 `use` 所在的 .flow 行）。
    */
-  assert.deepEqual(originOf(r.origins, 1), { file: null, line: 1 });
+  assert.deepEqual(originOf(r.origins, 1), { file: "sys.md", line: 1 });
   assert.deepEqual(originOf(r.origins, 2), { file: "sys.md", line: 2 });
 });
 

@@ -84,6 +84,8 @@ export interface TemplateDeps {
 export interface TemplateIssue {
   readonly line: number;
   readonly column: number;
+  /** 来自哪个文件（多文件包；单文件为 undefined）。 */
+  readonly file?: string | null;
   readonly message: string;
   readonly hint?: string;
 }
@@ -101,9 +103,10 @@ export function checkTemplate(
 ): TemplateIssue[] {
   const issues: TemplateIssue[] = [];
 
-  const abs = (p: Pos): { line: number; column: number } => ({
+  const abs = (p: Pos): { line: number; column: number; file?: string | null } => ({
     line: startPos.line + p.line - 1,
     column: p.column,
+    ...(startPos.file !== undefined ? { file: startPos.file } : {}),
   });
 
   /** 防递归：宏直接或间接调用自己。 */

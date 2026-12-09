@@ -33,13 +33,16 @@ export { astToGraph, type AstNode, type AstGraph } from "./ast-graph.js";
 export { stmtIO, producerOf, type StmtIO } from "./stmt-io.js";
 export {
   assemblePackage,
+  parsePackage,
   MACROS_EXT,
   PROMPTFNS_EXT,
   type AssembleError,
   type AssembleResult,
+  type PackageParseResult,
   type FlowPackage,
   type PackageFile,
 } from "./package.js";
+export { stampOrigins } from "./stamp-origins.js";
 export { findInlineText, type InlineTextIssue } from "./inline-text.js";
 export {
   promptSegments,

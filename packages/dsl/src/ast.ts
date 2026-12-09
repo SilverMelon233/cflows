@@ -22,6 +22,13 @@ import type { FieldType } from "@silvermelon233/cflows-schema";
 export interface Pos {
   readonly line: number;
   readonly column: number;
+  /**
+   * 这个位置来自**哪个文件**（多文件包）。单文件编译 / 内联语句为 null。
+   *
+   * 由 `stampOrigins` 在装配后按 `origins` 回填 —— AST 里每个节点因此都
+   * 知道自己来自原文件哪一行，而不是「内联拼接后的行号」。
+   */
+  readonly file?: string | null;
   /** 结束位置（可选，用于高亮）。 */
   readonly endLine?: number;
   readonly endColumn?: number;

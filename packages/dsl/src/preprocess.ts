@@ -192,7 +192,7 @@ export function expandUse(source: string, opts: ExpandOptions): ExpandResult {
 
         /* 第一行拼在引号后面 */
         lines.push(`prompt.${alias} = prompt '''` + (contentLines[0] ?? ""));
-        origins.push({ file, line: lineNo });
+        origins.push({ file: spec, line: 1 });
 
         /* 其余行原样，归到被引用文件的行号 */
         for (let k = 1; k < contentLines.length; k++) {

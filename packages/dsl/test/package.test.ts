@@ -112,11 +112,9 @@ test("包：显式 use 仍然可用（别名引用不会被自动挂载干扰）
 
 test("包：多行 prompt 的 origins 能指回真实文件", () => {
   /*
-   * 注意：`use "x.md" as name` 生成的**第一行**是拼接行
-   * （`p.name = prompt '''<首行>`），它的 origin 记在主文件上 ——
-   * 这是 use 展开的既有限制，单行 md 文件因此无法定位。
-   *
-   * 真实模板都是多行的，第 2 行起都能正确映射。所以这里用多行 prompt。
+   * 首行也已归到被引用文件（`prompt.x = prompt '''` 前缀是合成的，
+   * 内容来自 `prompts/sys.prompt:1`），所以单行和多行都能定位。
+   * 这里仍用多行，顺带覆盖「区间整体映射」。
    */
   const r = assembleOk(
     pkg({

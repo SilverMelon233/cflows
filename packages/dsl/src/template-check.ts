@@ -63,6 +63,8 @@ import { type Expr } from "./ast.js";
 export interface TemplateCheckIssue {
   readonly line: number;
   readonly column: number;
+  /** 来自哪个文件（多文件包；单文件为 undefined）。 */
+  readonly file?: string | null;
   readonly message: string;
   readonly hint?: string;
   readonly code?: import("./i18n.js").ErrorCode;
@@ -104,10 +106,13 @@ export function checkTemplateBody(
   /* ── ① 解析（块结构配平也在这里） ── */
   const tpl = parseTemplate(body, startPos);
   if (!tpl.ast) {
+    /* 报第一个语法错误的行（相对于模板正文），并带上 startPos 的文件。 */
+    const first = (tpl.errors ?? [])[0];
     return [
       {
-        line: startPos.line,
-        column: startPos.column,
+        line: startPos.line + (first?.line ?? 1) - 1,
+        column: first?.column ?? startPos.column,
+        ...(startPos.file !== undefined ? { file: startPos.file } : {}),
         message: "模板解析失败",
         hint:
           (tpl.errors ?? [])
@@ -159,6 +164,16 @@ export function checkTemplateBody(
 
   /* ── ③ helper 引用（名字 / 参数 / 返回类型） ── */
   out.push(...helperRefIssues(body, ctx, startPos));
+
+  /*
+   * 多文件包里，模板正文来自某个 `.prompt` 文件 —— 把 `startPos.file`
+   * 补到每条还没有 file 的诊断上，报错才能指回那个文件。
+   * 已带 file 的（如 checkTemplate 结构诊断）不覆盖。
+   */
+  if (startPos.file !== undefined) {
+    const file = startPos.file;
+    return out.map((i) => (i.file !== undefined ? i : { ...i, file }));
+  }
 
   return out;
 }

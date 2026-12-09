@@ -43,8 +43,9 @@ import { err, ok, type Result } from "neverthrow";
 import { fatal, recoverable, type Failure } from "./failure.js";
 import { expandUse, type ExpandError, type ExpandResult, type FileReader } from "./preprocess.js";
 import type { MacroDef } from "./template-render.js";
-import { parsePromptFns } from "./parser.js";
-import type { PromptFnStmt } from "./ast.js";
+import { parsePromptFns, parseFlow } from "./parser.js";
+import type { PromptFnStmt, FlowFile } from "./ast.js";
+import { stampOrigins } from "./stamp-origins.js";
 import { findInlineText } from "./inline-text.js";
 
 /** 包里的一个文件（路径相对于包根，用 `/` 分隔）。 */
@@ -242,6 +243,20 @@ export function assemblePackage(pkg: FlowPackage): Result<AssembleResult, Failur
 
   const expanded = expandUse(merged, { reader, entryFile: mainPath });
 
+  /*
+   * 自动挂载的 `use` 行被拼在主文件**前面**，于是 `expandUse` 记录的主文件
+   * 行号是「合并后的行号」= `autoLines.length + 主文件真实行号`。这里减回去，
+   * 让主文件的行号始终是用户看到的原行号（多文件 AST 回填才能准）。
+   * 被引用文件的行号在 `expandUse` 里已经按各自文件记，不需要调整。
+   */
+  const mainOffset = autoLines.length;
+  const fixMainLine = (file: string | null, line: number): number =>
+    file === mainPath && line > mainOffset ? line - mainOffset : line;
+  const origins = expanded.origins.map((o) => ({
+    file: o.file,
+    line: fixMainLine(o.file, o.line),
+  }));
+
   for (const e of expanded.errors) {
     /*
      * 自动挂载那几行是工具生成的，报错要落回**真实的 md 文件**，
@@ -253,13 +268,75 @@ export function assemblePackage(pkg: FlowPackage): Result<AssembleResult, Failur
       const target = /^use "([^"]+)"/.exec(src)?.[1] ?? null;
       errors.push({ file: target, line: 1, message: e.message });
     } else {
-      errors.push({ file: e.file, line: e.line, message: e.message });
+      errors.push({ file: e.file, line: fixMainLine(e.file, e.line), message: e.message });
     }
   }
 
-  const result = { source: expanded.source, origins: expanded.origins, macros, promptFns, errors };
+  const result = { source: expanded.source, origins, macros, promptFns, errors };
   return errors.length > 0 ? err(recoverable(errors, result)) : ok(result);
 }
 
 /* `ExpandError` 目前只用于类型对齐，避免「解构了却没用」的告警 */
 export type { ExpandError };
+
+/**
+ * **一步到位**：装配多文件包 → 解析 → 把 AST/错误的位置回填成「原文件+行」。
+ *
+ * 这是宿主应当调用的入口（替代「assemblePackage + parseFlow + 手动 originOf」）。
+ * 返回的 AST 里每个 `Pos` 都带 `file` 和原文件行号；errors 也已回填。
+ *
+ * - 装配失败（如缺主文件）→ fatal
+ * - 解析失败 → recoverable，diagnostics 已带原文件位置
+ */
+export interface PackageParseResult {
+  /** 解析出的 AST（Pos 已回填 file/原行号）；解析失败为 null。 */
+  readonly file: FlowFile | null;
+  /** 展开后的单文件源码（调试/回退用）。 */
+  readonly source: string;
+  readonly macros: readonly MacroDef[];
+  readonly promptFns: readonly PromptFnStmt[];
+  /** 装配 + 解析的全部错误（line/file 已是原文件位置）。 */
+  readonly errors: readonly AssembleError[];
+}
+
+export function parsePackage(pkg: FlowPackage): Result<PackageParseResult, Failure<PackageParseResult>> {
+  const asm = assemblePackage(pkg);
+  /* 装配失败：把 partial（若有）收进 PackageParseResult，classified 一起带回 */
+  if (asm.isErr()) {
+    const partial = asm.error.severity === "recoverable" ? asm.error.partial : null;
+    const assembled: PackageParseResult = {
+      file: null,
+      source: partial?.source ?? "",
+      macros: partial?.macros ?? [],
+      promptFns: partial?.promptFns ?? [],
+      errors: [
+        ...(partial?.errors ?? []),
+        ...asm.error.diagnostics.map((d) => ({ file: d.file ?? null, line: d.line, message: d.message })),
+      ],
+    };
+    return err(
+      asm.error.severity === "fatal" ? fatal(assembled.errors) : recoverable(assembled.errors, assembled),
+    );
+  }
+
+  const a = asm.value;
+  const parsed = parseFlow(a.source);
+  const parseErrors: AssembleError[] = parsed.isErr()
+    ? parsed.error.diagnostics.map((d) => {
+        const o = a.origins[d.line - 1] ?? { file: null, line: d.line };
+        return { file: o.file, line: o.line, message: d.message };
+      })
+    : [];
+
+  const result: PackageParseResult = {
+    file: parsed.isOk() ? stampOrigins(parsed.value, a.origins) : null,
+    source: a.source,
+    macros: a.macros,
+    promptFns: a.promptFns,
+    errors: [...a.errors, ...parseErrors],
+  };
+
+  const hasErr = result.errors.length > 0 || result.file === null;
+  if (!hasErr) return ok(result);
+  return err(recoverable(result.errors, result));
+}
