@@ -63,6 +63,33 @@ export interface CoverageResult {
  * 反过来说：覆盖证明用 over 会**假通过**（漏报，危险），
  * 互斥证明用 under 会**假互斥**（运行期冲突）。两者都不能混。
  */
+/**
+ * z3 的 solver term（`Bool` / `Int` / `Expr`…）。
+ *
+ * z3-solver 没有提供可用的公开类型，这些值只能作为**不透明外部值**在
+ * 本模块内传递/组合（交给 z3 的 `Or`/`And`/`Solver.add` 等）。用 `unknown`
+ * 而非 `any`：既表达「不透明」，又禁止对它做任意隐式操作（要操作必须显式
+ * 交给 z3 的 API，那些接受 `unknown`）。
+ */
+type Z3Term = {
+  readonly eq: (o: Z3Term | number | boolean | string) => Z3Term;
+  readonly ne: (o: Z3Term | number | boolean | string) => Z3Term;
+  readonly gt: (o: Z3Term | number) => Z3Term;
+  readonly ge: (o: Z3Term | number) => Z3Term;
+  readonly lt: (o: Z3Term | number) => Z3Term;
+  readonly le: (o: Z3Term | number) => Z3Term;
+};
+
+/**
+ * z3 term 工厂（`Z3Api` 返回的 term）。
+ *
+ * `Z3.const/val/Or/And/Not/Distinct` 等返回的是上面那个不透明 `Z3Term`。
+ * 之所以保留 `any`（此处无法用更窄类型）：
+ *   - 这些是 z3-solver 的 WASM 值，库没给可用导出类型；
+ *   - 但我们**只**通过 `Z3Term` 的 6 个比较方法操作它们，其余交给
+ *     `Z3Api`，所以对 term 本身而言是完全类型安全的。
+ */
+
 type EncodeMode = "under" | "over";
 
 type Z3Api = {
@@ -72,13 +99,13 @@ type Z3Api = {
     model: () => Promise<{ eval: (e: unknown, complete?: boolean) => { toString(): string } }>;
     set: (k: string, v: unknown) => void;
   };
-  Int: { const: (name: string) => any; val: (n: number, sort?: unknown) => any };
-  Real: { const: (name: string) => any; val: (n: number, sort?: unknown) => any };
-  Bool: { const: (name: string) => any; val: (b: boolean) => any };
-  Or: (...a: unknown[]) => any;
-  And: (...a: unknown[]) => any;
-  Not: (a: unknown) => any;
-  Distinct: (...a: unknown[]) => any;
+  Int: { const: (name: string) => Z3Term; val: (n: number, sort?: unknown) => Z3Term };
+  Real: { const: (name: string) => Z3Term; val: (n: number, sort?: unknown) => Z3Term };
+  Bool: { const: (name: string) => Z3Term; val: (b: boolean) => Z3Term };
+  Or: (...a: unknown[]) => Z3Term;
+  And: (...a: unknown[]) => Z3Term;
+  Not: (a: unknown) => Z3Term;
+  Distinct: (...a: unknown[]) => Z3Term;
 };
 
 /**
@@ -155,15 +182,15 @@ interface Codec {
   readonly lits?: ReadonlyMap<string, number>;
   readonly otherIdx?: number;
   readonly nullIdx?: number;
-  readonly term: any;
+  readonly term: Z3Term | undefined;
   /**
    * 「容器为空」的自由布尔（仅 `set` codec 有）。
    *
    * 与 `members` 配合建立约束：有成员在 → 非空。
    * 见 `memberOf` 里往 `domain` 追加的那条。
    */
-  readonly empty?: any;
-  readonly domain: any[];
+  readonly empty?: Z3Term | undefined;
+  readonly domain: Z3Term[];
 }
 
 export function verifyCoverage(
@@ -189,8 +216,8 @@ export function verifyCoverage(
       const solver = new Z3.Solver();
       solver.set("timeout", 5000);
 
-      const memo = new Map<string, any>();
-      const reachable = (field: string, depth: number): any => {
+      const memo = new Map<string, Z3Term>();
+      const reachable = (field: string, depth: number): Z3Term => {
         const hit = memo.get(field);
         if (hit) return hit;
         if (depth > 20) {
@@ -229,7 +256,7 @@ export function verifyCoverage(
           return inputTerms.length > 0 ? Z3.And(condTerm, ...inputTerms) : condTerm;
         });
 
-        const t = branches.length === 1 ? branches[0] : Z3.Or(...branches);
+        const t = branches.length === 1 ? (branches[0] ?? Z3.Bool.val(false)) : Z3.Or(...branches);
         memo.set(field, t);
         return t;
       };
@@ -452,7 +479,7 @@ class CodecFactory {
     return codec;
   }
 
-  decode(codec: Codec, v: any): unknown {
+  decode(codec: Codec, v: unknown): unknown {
     const s = String(v);
     if (codec.kind === "bool") return s === "true";
     if (codec.kind === "int" || codec.kind === "real") {
@@ -483,7 +510,7 @@ function encodeCond(
   Z3: Z3Api,
   mode: EncodeMode = "under",
   unencodable?: Set<string>,
-): any {
+): Z3Term {
   if ("all" in c) {
     return Z3.And(...c.all.map((x) => encodeCond(x, ctx, Z3, mode, unencodable)));
   }
@@ -637,7 +664,8 @@ function encodeCond(
     noteUnencodable(unencodable, c);
     return Z3.Bool.val(mode === "over");
   }
-  return term;
+  /* `OPS[..].encode` 返回 `unknown`（schema 不依赖 z3）；这里确定是 z3 term */
+  return term as Z3Term;
 }
 
 /**
@@ -676,11 +704,11 @@ function membershipTerm(
   elem: Codec,
   ctx: CodecFactory,
   Z3: Z3Api,
-): any {
+): Z3Term {
   const candidates = candidateStrings(elem, ctx);
   if (candidates.length === 0) return Z3.Bool.val(false);
 
-  const member = (name: string): any => memberOf(container, name, Z3);
+  const member = (name: string): Z3Term => memberOf(container, name, Z3);
 
   return Z3.Or(
     ...candidates.map((name) => Z3.And(member(name), encodeEq(elem, name, Z3) ?? Z3.Bool.val(false))),
@@ -698,8 +726,8 @@ function fieldOf(c: Cond): string {
 }
 
 /** 取「name 是 container 的成员」这个布尔量（不存在则创建）。 */
-function memberOf(container: Codec, name: string, Z3: Z3Api): any {
-  const map = container.members as Map<string, unknown>;
+function memberOf(container: Codec, name: string, Z3: Z3Api): Z3Term {
+  const map = container.members as Map<string, Z3Term>;
   let b = map.get(name);
   if (b === undefined) {
     b = Z3.Bool.const(`mem_${sanitize(container.field)}_${sanitize(name)}`);
@@ -736,28 +764,31 @@ function candidateStrings(elem: Codec, ctx: CodecFactory): string[] {
   return seen.filter((v) => v !== "null");
 }
 
-function encodeEq(codec: Codec, v: Literal, Z3: Z3Api): any | undefined {
+function encodeEq(codec: Codec, v: Literal, Z3: Z3Api): Z3Term | undefined {
+  /* set codec 没有 term（成员是各自的布尔）—— 不该走 eq 编码 */
+  const term = codec.term;
+  if (term === undefined) return undefined;
   if (v === null) {
-    return codec.nullIdx !== undefined ? codec.term.eq(codec.nullIdx) : Z3.Bool.val(false);
+    return codec.nullIdx !== undefined ? term.eq(codec.nullIdx) : Z3.Bool.val(false);
   }
 
   if (codec.kind === "bool") {
-    return typeof v === "boolean" ? codec.term.eq(Z3.Bool.val(v)) : undefined;
+    return typeof v === "boolean" ? term.eq(Z3.Bool.val(v)) : undefined;
   }
   if (codec.kind === "int") {
     const n = typeof v === "number" ? v : Number(v);
     /* int 字段只能等于整数 —— 4.2 不等于任何合法值 */
-    return Number.isFinite(n) ? codec.term.eq(Math.round(n)) : undefined;
+    return Number.isFinite(n) ? term.eq(Math.round(n)) : undefined;
   }
   if (codec.kind === "real") {
     const n = typeof v === "number" ? v : Number(v);
-    return Number.isFinite(n) ? codec.term.eq(n) : undefined;
+    return Number.isFinite(n) ? term.eq(n) : undefined;
   }
   const idx = codec.lits?.get(String(v));
   if (idx === undefined) {
     return Z3.Bool.val(false);
   }
-  return codec.term.eq(idx);
+  return term.eq(idx);
 }
 
 /**
