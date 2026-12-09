@@ -11,7 +11,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { type FlowPackage } from "../src/package.ts";
-import { assemblePackage } from "./_helpers.ts";
+import { assembleOk } from "./_helpers.ts";
 
 const MAIN = `p.usr = prompt '''\${prompt.sys}
 
@@ -29,7 +29,7 @@ function pkg(files: Record<string, string>, name = "demo"): FlowPackage {
 /* ══════════════ ① 自动挂载 ══════════════ */
 
 test("包：prompts/*.prompt 自动挂成 prompt.<文件名>，无需 use", () => {
-  const r = assemblePackage(
+  const r = assembleOk(
     pkg({
       "demo.flow": MAIN,
       "prompts/sys.prompt": "你是助手。",
@@ -41,7 +41,7 @@ test("包：prompts/*.prompt 自动挂成 prompt.<文件名>，无需 use", () =
 });
 
 test("包：包根目录下的 .prompt 也自动挂载", () => {
-  const r = assemblePackage(
+  const r = assembleOk(
     pkg({
       "demo.flow": MAIN,
       "sys.prompt": "根目录模板",
@@ -52,7 +52,7 @@ test("包：包根目录下的 .prompt 也自动挂载", () => {
 });
 
 test("包：.prompt-macros 已废弃 → 报迁移错误，不产出宏", () => {
-  const r = assemblePackage(
+  const r = assembleOk(
     pkg({
       "demo.flow": MAIN,
       "demo.prompt-macros": "factLines(fs) '''- x'''",
@@ -65,13 +65,13 @@ test("包：.prompt-macros 已废弃 → 报迁移错误，不产出宏", () => 
 /* ══════════════ ② 错误 ══════════════ */
 
 test("包：缺主文件 → 明确报错", () => {
-  const r = assemblePackage(pkg({ "prompts/sys.prompt": "x" }));
+  const r = assembleOk(pkg({ "prompts/sys.prompt": "x" }));
   assert.ok(r.errors.length > 0);
   assert.match(r.errors[0]!.message, /没有主文件 demo\.flow/);
 });
 
 test("包：两个文件同名 → 自动挂载冲突要报错", () => {
-  const r = assemblePackage(
+  const r = assembleOk(
     pkg({
       "demo.flow": MAIN,
       "prompts/sys.prompt": "a",
@@ -83,7 +83,7 @@ test("包：两个文件同名 → 自动挂载冲突要报错", () => {
 });
 
 test("包：宏文件语法错 → 带文件名报错", () => {
-  const r = assemblePackage(
+  const r = assembleOk(
     pkg({
       "demo.flow": MAIN,
       "demo.prompt-macros": "这段不是宏定义",
@@ -96,7 +96,7 @@ test("包：宏文件语法错 → 带文件名报错", () => {
 /* ══════════════ ③ 与显式 use 共存 ══════════════ */
 
 test("包：显式 use 仍然可用（别名引用不会被自动挂载干扰）", () => {
-  const r = assemblePackage(
+  const r = assembleOk(
     pkg({
       "demo.flow": `use "prompts/raw.prompt" as whatever\n${MAIN}`,
       "prompts/raw.prompt": "显式引用",
@@ -118,7 +118,7 @@ test("包：多行 prompt 的 origins 能指回真实文件", () => {
    *
    * 真实模板都是多行的，第 2 行起都能正确映射。所以这里用多行 prompt。
    */
-  const r = assemblePackage(
+  const r = assembleOk(
     pkg({
       "demo.flow": MAIN,
       "prompts/sys.prompt": "你是助手。\n第二行\n第三行",

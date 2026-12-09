@@ -20,7 +20,7 @@ import "../src/template-check.ts";
 import { defineHelper } from "@silvermelon233/cflows-helpers";
 import { defineFunction } from "@silvermelon233/cflows-engine";
 import type { FlowContract } from "../../schema/src/field-types.ts";
-import { checkFlow, parseExprCode, parseFlow } from "./_helpers.ts";
+import { parseFlow, parseExprCode, checkErrs, exprOk } from "./_helpers.ts";
 
 /* 注册一个 function 和一个 helper（名字不冲突，便于观察） */
 defineFunction({
@@ -39,8 +39,8 @@ const CONTRACT: FlowContract = {
 
 function errors(src: string): string[] {
   const p = parseFlow(src);
-  if (p.errors.length > 0) return p.errors.map((e) => e.message);
-  return checkFlow(p.file!, CONTRACT, "input").errors.map((e) => e.message);
+  if (p.isErr()) return p.error.diagnostics.map((e) => e.message);
+  return checkErrs(p.value, CONTRACT, "input");
 }
 
 /* ══════════════ ① function 不能进模板 ══════════════ */
@@ -57,7 +57,7 @@ test("隔离：flow 的 function 不能用在模板", () => {
 
 test("隔离：运行期模板求值也拿不到 function", () => {
   const p = parseExprCode("probe.fn(q=x)");
-  const v = evalValue(p.expr!, {}, () => undefined);
+  const v = evalValue(p.value!, {}, () => undefined);
   assert.equal(v, undefined, "模板求值路径不该执行 graph 函数");
 });
 
@@ -86,8 +86,8 @@ test("内建：模板里可用", () => {
 test("内建：两边求值一致", () => {
   const read = (p: string) => (p === "xs" ? ["a", "b"] : undefined);
 
-  const flowSide = evalValue(parseExprCode("len(xs)").expr!, {}, read);
-  const tplSide = evalValue(parseExprCode("len(xs)").expr!, {}, read);
+  const flowSide = evalValue(exprOk("len(xs)")!, {}, read);
+  const tplSide = evalValue(exprOk("len(xs)")!, {}, read);
 
   assert.equal(flowSide, 2);
   assert.equal(tplSide, 2, "同一个表达式，两条路径必须给出同一个值");
@@ -108,5 +108,5 @@ test("隔离：helper 不能与内建函数重名", () => {
 
 test("隔离：重名被拒后，内建仍然正常", () => {
   const p = parseExprCode("len(xs)");
-  assert.equal(evalValue(p.expr!, { xs: [1, 2, 3] }, () => undefined), 3);
+  assert.equal(evalValue(p.value!, { xs: [1, 2, 3] }, () => undefined), 3);
 });

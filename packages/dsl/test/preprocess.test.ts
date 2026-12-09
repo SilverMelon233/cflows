@@ -22,7 +22,7 @@ import assert from "node:assert/strict";
 
 import { expandUse, originOf, type FileReader } from "../src/preprocess.ts";
 import type { FlowContract } from "../../schema/src/field-types.ts";
-import { checkFlow, lowerFlow, parseFlow } from "./_helpers.ts";
+import { parseFlow, checkResult, lowerResult } from "./_helpers.ts";
 
 /** 内存文件系统 —— 测试不该依赖真实磁盘。 */
 function memReader(files: Record<string, string>): FileReader {
@@ -125,12 +125,12 @@ output.text = llm.text(profile="main", system=prompt.sys, user=p.usr);`,
   assert.deepEqual(r.errors, []);
 
   const parsed = parseFlow(r.source);
-  assert.deepEqual(parsed.errors.map((e) => e.message), [], "展开结果应当能解析");
+  assert.ok(parsed.isOk(), "展开结果应当能解析");
 
-  const checked = checkFlow(parsed.file!, CONTRACT, "input");
+  const checked = checkResult(parsed.value, CONTRACT, "input");
   assert.deepEqual(checked.errors.map((e) => e.message), [], "应当通过检查");
 
-  const lowered = lowerFlow(parsed.file!, { name: "t", checked });
+  const lowered = lowerResult(parsed.value, { name: "t", checked });
   assert.deepEqual(lowered.errors.map((e) => e.message), [], "应当能 lower");
 
   /*

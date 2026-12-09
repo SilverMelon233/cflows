@@ -15,8 +15,8 @@ const CONTRACT = {
 
 function run(src: string) {
   const pf = parsePromptFns(src);
-  assert.deepEqual(pf.errors.map((e) => e.message), [], "parse 应通过");
-  return compilePromptFns(pf.fns, CONTRACT as never);
+  assert.ok(pf.isOk(), "parse 应通过");
+  return compilePromptFns(pf.value, CONTRACT as never);
 }
 
 test("逐 fn：全部正确 → 都 ok", () => {

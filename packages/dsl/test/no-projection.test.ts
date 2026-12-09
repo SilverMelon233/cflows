@@ -30,7 +30,7 @@ import { z } from "zod";
 
 import { defineFunction } from "@silvermelon233/cflows-engine";
 import type { FlowContract } from "../../schema/src/field-types.ts";
-import { checkFlow, lowerFlow, parseFlow } from "./_helpers.ts";
+import { parseFlow, checkResult, lowerResult } from "./_helpers.ts";
 
 /** 单输出「标量」函数：输出键 `messages`。 */
 defineFunction({
@@ -79,16 +79,16 @@ const CONTRACT: FlowContract = {
 };
 
 /** 先 check 再 lower —— lower 需要 checker 产出的类型表。 */
-function lowerOpts(file: NonNullable<ReturnType<typeof parseFlow>["file"]>) {
-  const checked = checkFlow(file, CONTRACT, "input");
+function lowerOpts(file: import("../src/ast.ts").FlowFile) {
+  const checked = checkResult(file, CONTRACT, "input");
   return { name: "no_projection", checked } as const;
 }
 
 /** 收集错误文本（含 hint —— 修复建议常写在 hint 里）。 */
 function errors(src: string): string[] {
   const p = parseFlow(src);
-  if (p.errors.length > 0) return p.errors.map((e) => e.message);
-  return checkFlow(p.file!, CONTRACT, "input").errors.map(
+  if (p.isErr()) return p.error.diagnostics.map((e) => e.message);
+  return checkResult(p.value, CONTRACT, "input").errors.map(
     (e) => `${e.message}${e.hint ? `\n${e.hint}` : ""}`,
   );
 }
@@ -107,8 +107,8 @@ test("禁止：对象输出函数后取字段（即使只有一层）", () => {
   const e = errors("output.rows = np.screen(q=input.q).result.rows;");
   /* 多层投影在语法层就失败 */
   const p = parseFlow("output.rows = np.screen(q=input.q).result.rows;");
-  assert.equal(p.file, null, "f(...).a.b 不该被解析");
-  assert.ok(p.errors.length > 0 || e.length > 0);
+  assert.ok(p.isErr(), "f(...).a.b 不该被解析");
+  assert.ok(e.length > 0);
 });
 
 test("禁止：多输出函数后取字段", () => {
@@ -119,8 +119,7 @@ test("禁止：多输出函数后取字段", () => {
 
 test("禁止：多层投影在语法层就失败", () => {
   const p = parseFlow("output.rows = np.multi(q=input.q).a.b;");
-  assert.equal(p.file, null, "f(...).a.b 不该被解析");
-  assert.ok(p.errors.length > 0);
+  assert.ok(p.isErr(), "f(...).a.b 不该被解析");
 });
 
 /* ══════════════ ② 正确的两步形态 ══════════════ */
@@ -162,14 +161,14 @@ test("多输出函数用单变量接 → 接住整个对象", () => {
 
 test("多目标解包已禁止 → 语法错误", () => {
   const p = parseFlow("a, b = np.single(q=input.q);");
-  assert.ok(p.errors.length > 0, "左侧只允许单个目标");
+  assert.ok(p.isErr(), "左侧只允许单个目标");
 });
 
 /* ══════════════ ④ lower：输出键必须是真的输出键 ══════════════ */
 test("lower：单输出写到别的字段时，映射键仍是函数输出键", () => {
   const p = parseFlow("output.text = np.single(q=input.q);");
-  assert.equal(p.errors.length, 0);
-  const r = lowerFlow(p.file!, lowerOpts(p.file!));
+  assert.ok(p.isOk());
+  const r = lowerResult(p.value, lowerOpts(p.value));
   assert.equal(r.errors.length, 0, r.errors.map((e) => e.message).join(" | "));
 
   const fn = r.flow!.nodes.find((n) => n.kind === "function") as
@@ -192,8 +191,8 @@ test("lower：单输出写到别的字段时，映射键仍是函数输出键", 
 
 test("lower：对象输出函数写到局部变量", () => {
   const p = parseFlow("r = np.screen(q=input.q);\noutput.rows = r.rows;\noutput.count = r.count;");
-  assert.equal(p.errors.length, 0);
-  const r = lowerFlow(p.file!, lowerOpts(p.file!));
+  assert.ok(p.isOk());
+  const r = lowerResult(p.value, lowerOpts(p.value));
   assert.equal(r.errors.length, 0, r.errors.map((e) => e.message).join(" | "));
   const fn = r.flow!.nodes.find((n) => n.kind === "function") as
     | { to?: Record<string, string> }
@@ -203,8 +202,8 @@ test("lower：对象输出函数写到局部变量", () => {
 
 test("lower：多输出按输出键写到子路径（接住整个对象）", () => {
   const p = parseFlow("r = np.multi(q=input.q);\noutput.rows = r.rows;\noutput.count = r.count;");
-  assert.equal(p.errors.length, 0);
-  const r = lowerFlow(p.file!, lowerOpts(p.file!));
+  assert.ok(p.isOk());
+  const r = lowerResult(p.value, lowerOpts(p.value));
   assert.equal(r.errors.length, 0, r.errors.map((e) => e.message).join(" | "));
   const fn = r.flow!.nodes.find((n) => n.kind === "function") as
     | { to?: Record<string, string> }

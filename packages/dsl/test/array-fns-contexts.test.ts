@@ -9,7 +9,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseFlow, checkFlow, lowerFlow } from "./_helpers.ts";
+import { parseFlow, checkResult, lowerResult } from "./_helpers.ts";
 import { parsePromptFns } from "../src/parser.ts";
 import { checkPromptFns } from "../src/checker.ts";
 
@@ -29,10 +29,9 @@ const CONTRACT = {
 
 function flowErrs(src: string): string[] {
   const p = parseFlow(src);
-  if (!p.file) return p.errors.map((e) => e.message);
-  /* _helpers 的 checkFlow 返回扁平 {types, errors} */
-  const c = checkFlow(p.file, CONTRACT as never, "input");
-  const l = lowerFlow(p.file, { name: "t", checked: c });
+  if (p.isErr()) return p.error.diagnostics.map((e) => e.message);
+  const c = checkResult(p.value, CONTRACT as never, "input");
+  const l = lowerResult(p.value, { name: "t", checked: c });
   return [...c.errors.map((e) => e.message), ...l.errors.map((e) => e.message)];
 }
 

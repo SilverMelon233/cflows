@@ -35,7 +35,7 @@ import {
   isValidName,
 } from "@silvermelon233/cflows-schema";
 import type { FlowContract } from "../../schema/src/field-types.ts";
-import { checkFlow, parseFlow } from "./_helpers.ts";
+import { parseFlow, checkErrs } from "./_helpers.ts";
 
 /* ══════════════ 一、注册期：跨类别冲突 ══════════════ */
 
@@ -145,8 +145,8 @@ const CONTRACT: FlowContract = {
 
 function errors(src: string): string[] {
   const p = parseFlow(src);
-  if (p.errors.length > 0) return p.errors.map((e) => e.message);
-  return checkFlow(p.file!, CONTRACT, "input").errors.map((e) => e.message);
+  if (p.isErr()) return p.error.diagnostics.map((e) => e.message);
+  return checkErrs(p.value, CONTRACT, "input");
 }
 
 /** `len = 1` 会让 `len(x)` 的语义含糊（字段？内建函数？）。 */

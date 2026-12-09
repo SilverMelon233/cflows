@@ -10,7 +10,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { parseFlow, checkFlow } from "./_helpers.ts";
+import { parseFlow, checkErrs, checkResult, lowerResult } from "./_helpers.ts";
 import { parseExprCode } from "../src/parser.ts";
 import { evalCondAst } from "../src/eval.ts";
 
@@ -32,8 +32,8 @@ const CONTRACT = {
 
 function errs(src: string): string[] {
   const p = parseFlow(src);
-  if (!p.file) return p.errors.map((e) => e.message);
-  return checkFlow(p.file, CONTRACT as never, "input").errors.map((e) => e.message);
+  if (p.isErr()) return p.error.diagnostics.map((e) => e.message);
+  return checkErrs(p.value, CONTRACT as never, "input");
 }
 
 /* ══════════════ 编译期：值 vs 条件 ══════════════ */
@@ -123,14 +123,13 @@ test("R1：非空 bool 直接当条件 → 允许", () => {
   assert.deepEqual(errs("if input.blocked: output.ok = true;"), []);
 });
 
-import { lowerFlow } from "./_helpers.ts";
 /** 把一段 `if <cond>` 源码 lower 成叶子 Cond，返回 {op, value, nonNull}。 */
 function condOf(condSrc: string): { field: string; op: string; value?: unknown; nonNull?: boolean } {
   const p = parseFlow(`if ${condSrc}: output.ok = true;`);
-  assert.ok(p.file, `应当能解析：${condSrc}`);
-  const c = checkFlow(p.file!, CONTRACT as never, "input");
+  assert.ok(p.isOk(), `应当能解析：${condSrc}`);
+  const c = checkResult(p.value, CONTRACT as never, "input");
   assert.deepEqual(c.errors.map((e) => e.message), [], condSrc);
-  const l = lowerFlow(p.file!, { name: "t", checked: c });
+  const l = lowerResult(p.value, { name: "t", checked: c });
   const node = l.flow?.nodes.find((n) => (n as { when?: unknown }).when);
   const when = (node as { when?: { field: string; op: string; value?: unknown; nonNull?: boolean } }).when;
   assert.ok(when, "应有 when");

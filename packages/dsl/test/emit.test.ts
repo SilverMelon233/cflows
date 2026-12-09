@@ -21,7 +21,7 @@ import assert from "node:assert/strict";
 import { emitFlow, stmtRanges, condToSource, exprToSource } from "../src/emit.ts";
 import type { FlowContract } from "../../schema/src/field-types.ts";
 import type { StoredFlow } from "../../schema/src/flow-def.ts";
-import { checkFlow, lowerFlow, parseFlow } from "./_helpers.ts";
+import { parseFlow, parseOk, checkResult, lowerResult } from "./_helpers.ts";
 
 /**
  * `emitFlow` 现在返回 `Result` —— 测试里绝大多数用例期望成功，
@@ -65,27 +65,19 @@ const CONTRACT: FlowContract = {
 /** 输入源码 → { ast, stored, emitted } */
 function roundtrip(src: string) {
   const p1 = parseFlow(src);
-  assert.deepEqual(p1.errors.map((e) => e.message), [], "原源码应当能解析");
-  const c1 = checkFlow(p1.file!, CONTRACT, "input");
+  assert.ok(p1.isOk(), "原源码应当能解析");
+  const c1 = checkResult(p1.value, CONTRACT, "input");
   assert.deepEqual(c1.errors.map((e) => e.message), [], "原源码应当通过检查");
-  const l1 = lowerFlow(p1.file!, { name: "t", checked: c1 });
+  const l1 = lowerResult(p1.value, { name: "t", checked: c1 });
   assert.deepEqual(l1.errors.map((e) => e.message), [], "原源码应当能 lower");
 
-  const emitted = mustEmit(p1.file!);
+  const emitted = mustEmit(p1.value);
 
   const p2 = parseFlow(emitted);
-  assert.deepEqual(
-    p2.errors.map((e) => `${e.line}:${e.column} ${e.message}`),
-    [],
-    `生成的源码应当能解析：\n${emitted}`,
-  );
-  const c2 = checkFlow(p2.file!, CONTRACT, "input");
-  assert.deepEqual(
-    c2.errors.map((e) => e.message),
-    [],
-    `生成的源码应当通过检查：\n${emitted}`,
-  );
-  const l2 = lowerFlow(p2.file!, { name: "t", checked: c2 });
+  assert.ok(p2.isOk(), `生成的源码应当能解析：\n${emitted}${p2.isErr() ? "\n" + p2.error.diagnostics.map((e) => e.message).join("; ") : ""}`);
+  const c2 = checkResult(p2.value, CONTRACT, "input");
+  assert.deepEqual(c2.errors.map((e) => e.message), [], `生成的源码应当通过检查：\n${emitted}`);
+  const l2 = lowerResult(p2.value, { name: "t", checked: c2 });
   assert.deepEqual(l2.errors.map((e) => e.message), [], "生成的源码应当能 lower");
 
   return { stored: l1.flow!, again: l2.flow!, emitted };
@@ -250,27 +242,27 @@ if !(input.blocked): fail retryable "可以重试";
  * 更乱，而且会随生成器改动让 diff 变脏。需要时显式开。
  */
 test("生成注释：默认关闭、可显式开启", () => {
-  const p = parseFlow(`output.ok = true;\n`);
+  const p = parseOk(`output.ok = true;\n`);
 
-  const dflt = mustEmit(p.file!);
+  const dflt = mustEmit(p!);
   assert.ok(!dflt.includes("#"), `默认不该有注释：\n${dflt}`);
 
-  const withComments = mustEmit(p.file!, { comments: true });
+  const withComments = mustEmit(p!, { comments: true });
   assert.match(withComments, /^#/m, "显式开启后应当有注释");
 });
 
 /* ══════════════ 八、pos 区间 ══════════════ */
 
 test("stmtRanges：区间能覆盖全部语句且不重叠", () => {
-  const p = parseFlow(`
+  const p = parseOk(`
 output.n = len(input.tags);
 if input.score > 0: output.ok = true;
 if !(input.score > 0): output.ok = false;
 `);
-  const src = mustEmit(p.file!);
-  const ranges = must(stmtRanges(p.file!));
+  const src = mustEmit(p!);
+  const ranges = must(stmtRanges(p!));
 
-  assert.equal(ranges.length, p.file!.stmts.length);
+  assert.equal(ranges.length, p!.stmts.length);
   for (let i = 0; i < ranges.length; i++) {
     const r = ranges[i]!;
     assert.ok(r.start < r.end, "区间非空");
@@ -306,14 +298,14 @@ test("condToSource：else 的「前 N 个条件的否定」能还原", () => {
 test("exprToSource：与生成源码逐字一致（含条件）", () => {
   const src = `if input.score > 90 && (input.kind == "x" || input.kind == "y"): output.ok = true;
 `;
-  const p = parseFlow(src);
-  assert.deepEqual(p.errors, []);
-  const ifStmt = p.file!.stmts[0]!;
+  const p = parseOk(src);
+  assert.ok(p, "应当能解析");
+  const ifStmt = p!.stmts[0]!;
   assert.equal(ifStmt.kind, "if");
   const cond = (ifStmt as { cond: unknown }).cond;
 
   const fromExpr = must(exprToSource(cond as never));
-  const generated = mustEmit(p.file!);
+  const generated = mustEmit(p!);
 
   assert.ok(
     generated.includes(`if ${fromExpr}: `),
@@ -323,8 +315,8 @@ test("exprToSource：与生成源码逐字一致（含条件）", () => {
 
 test("exprToSource：算术表达式保留必要括号", () => {
   /* 赋值不能以 `(` 开头，所以把括号放到右侧操作数 */
-  const p = parseFlow(`t = input.a + input.b;\noutput.n = 2 * (t + 1);\n`);
-  const s = p.file!.stmts[1]!;
+  const p = parseOk(`t = input.a + input.b;\noutput.n = 2 * (t + 1);\n`);
+  const s = p!.stmts[1]!;
   const val = (s as { value: unknown }).value;
   const text = must(exprToSource(val as never));
   /* 必须带括号，否则语义变成 a + b*2 */

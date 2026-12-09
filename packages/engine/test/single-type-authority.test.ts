@@ -27,7 +27,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { assemblePackage, checkFlow, lowerFlow, parseFlow } from "../../dsl/test/_helpers.ts";
+import { assembleOk, parseFlow, checkResult, lowerResult } from "../../dsl/test/_helpers.ts";
 import { storedToDeclared } from "../src/to-declared.ts";
 import * as schema from "@silvermelon233/cflows-schema";
 import type { FlowContract } from "../../schema/src/field-types.ts";
@@ -42,16 +42,13 @@ const CONTRACT: FlowContract = {
 
 /** 编译一个包，返回 StoredFlow（走真实的装配 → 检查 → lower）。 */
 function lowerMain(main: string, plus: { path: string; content: string }[] = []) {
-  const asm = assemblePackage({
-    name: "t",
-    files: [{ path: "t.flow", content: main }, ...plus],
-  });
+  const asm = assembleOk({ name: "t", files: [{ path: "t.flow", content: main }, ...plus] });
   assert.deepEqual(asm.errors.map((e) => e.message), [], "应当能装配");
   const parsed = parseFlow(asm.source);
-  assert.deepEqual(parsed.errors.map((e) => e.message), [], "应当能解析");
-  const checked = checkFlow(parsed.file!, CONTRACT, "input", asm.macros);
+  assert.deepEqual(parsed.isErr() ? parsed.error.diagnostics.map((e) => e.message) : [], [], "应当能解析");
+  const checked = checkResult(parsed.unwrapOr(null as never), CONTRACT, "input", asm.macros);
   assert.deepEqual(checked.errors.map((e) => e.message), [], "应当通过检查");
-  const lowered = lowerFlow(parsed.file!, { name: "t", checked, macros: asm.macros });
+  const lowered = lowerResult(parsed.unwrapOr(null as never), { name: "t", checked, macros: asm.macros });
   assert.deepEqual(lowered.errors.map((e) => e.message), [], "应当能 lower");
   return lowered.flow!;
 }

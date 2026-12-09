@@ -23,7 +23,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import type { FlowContract } from "../../schema/src/field-types.ts";
-import { checkFlow, lowerFlow, parseExprCode, parseFlow } from "./_helpers.ts";
+import { parseFlow, parseExprCode, parseErrs, checkErrs, checkResult, lowerResult, exprOk } from "./_helpers.ts";
 
 const CONTRACT: FlowContract = {
   input: {
@@ -39,13 +39,13 @@ const CONTRACT: FlowContract = {
 };
 
 function parseErr(src: string): string[] {
-  return parseFlow(src).errors.map((e) => e.message);
+  return parseErrs(src);
 }
 
 function checkErr(src: string): string[] {
   const p = parseFlow(src);
-  if (p.errors.length > 0) return p.errors.map((e) => e.message);
-  return checkFlow(p.file!, CONTRACT, "input").errors.map((e) => e.message);
+  if (p.isErr()) return p.error.diagnostics.map((e) => e.message);
+  return checkErrs(p.value, CONTRACT, "input");
 }
 
 /* ══════════════ A. 模板条件 = 通用表达式 ══════════════ */
@@ -165,8 +165,8 @@ for (const [value, label] of [
     assert.deepEqual(checkErr(src), [], "应当通过检查");
 
     const p = parseFlow(src);
-    const checked = checkFlow(p.file!, CONTRACT, "input");
-    const lowered = lowerFlow(p.file!, { name: "t", checked });
+    const checked = checkResult(p.value, CONTRACT, "input");
+    const lowered = lowerResult(p.value, { name: "t", checked });
     assert.deepEqual(
       lowered.errors.map((e) => e.message),
       [],
@@ -190,16 +190,16 @@ for (const [value, label] of [
 test("解析：表达式解析器接受比较与算术", () => {
   for (const code of ["a + b > 5", "a + b", "x isEmpty", "a > 0 && b > 0", "len(x) > 0"]) {
     const r = parseExprCode(code);
-    assert.deepEqual(r.errors.map((e) => e.message), [], `${code} 应当能解析`);
-    assert.ok(r.expr, `${code} 应当产出 AST`);
+    assert.ok(r.isOk(), `${code} 应当能解析：${r.isErr() ? r.error.diagnostics[0]?.message : ""}`);
+    assert.ok(r.value, `${code} 应当产出 AST`);
   }
 });
 
 test("解析：比较的 AST 两侧都是普通表达式", () => {
   const r = parseExprCode("a + b > 5");
-  assert.ok(r.expr);
-  assert.equal(r.expr!.kind, "compare");
-  const c = r.expr as { left: { kind: string }; right: { kind: string } };
+  assert.ok(r.isOk());
+  assert.equal(r.value.kind, "compare");
+  const c = r.value as { left: { kind: string }; right: { kind: string } };
   assert.equal(c.left.kind, "arith", "左侧是算术节点");
   assert.equal(c.right.kind, "number", "右侧是字面量节点");
 });
@@ -235,13 +235,13 @@ test("内建函数：运行期求值正确", async () => {
   const { evalValue } = await import("../src/eval.ts");
   const read = (p: string) => (p === "xs" ? ["a", "b"] : p === "ys" ? ["a", "c"] : undefined);
 
-  const lenCall = parseExprCode("len(xs)").expr!;
+  const lenCall = exprOk("len(xs)")!;
   assert.equal(evalValue(lenCall, {}, read), 2);
 
-  const sub = parseExprCode('subsetOf(xs, ["a","b","c"])').expr!;
+  const sub = exprOk('subsetOf(xs, ["a","b","c"])')!;
   assert.equal(evalValue(sub, {}, read), true);
 
-  const notSub = parseExprCode('subsetOf(ys, ["a","b"])').expr!;
+  const notSub = exprOk('subsetOf(ys, ["a","b"])')!;
   assert.equal(evalValue(notSub, {}, read), false, "ys 含 c，不是子集");
 });
 
@@ -259,25 +259,25 @@ test("逻辑：&& 的操作数是带投影的调用", async () => {
   const { evalValue } = await import("../src/eval.ts");
   /* 用一个已注册的 helper 形状：returns 是对象，投影取字段 */
   const read = (_p: string) => undefined;
-  const truthyCall = parseExprCode("len(xs) > 0 && len(ys) > 0").expr!;
+  const truthyCall = exprOk("len(xs) > 0 && len(ys) > 0")!;
   const scoped = { xs: [1], ys: [2] };
   assert.equal(evalValue(truthyCall, scoped, read), true);
 });
 
 test("逻辑：&& 两侧有一边为假", async () => {
   const { evalValue } = await import("../src/eval.ts");
-  const e = parseExprCode("len(xs) > 0 && len(ys) > 0").expr!;
+  const e = exprOk("len(xs) > 0 && len(ys) > 0")!;
   assert.equal(evalValue(e, { xs: [1], ys: [] }, () => undefined), false);
 });
 
 test("逻辑：|| 短路", async () => {
   const { evalValue } = await import("../src/eval.ts");
-  const e = parseExprCode("len(xs) > 0 || len(ys) > 0").expr!;
+  const e = exprOk("len(xs) > 0 || len(ys) > 0")!;
   assert.equal(evalValue(e, { xs: [], ys: [2] }, () => undefined), true);
 });
 
 test("逻辑：! 作用于比较", async () => {
   const { evalValue } = await import("../src/eval.ts");
-  const e = parseExprCode("!(len(xs) > 0)").expr!;
+  const e = exprOk("!(len(xs) > 0)")!;
   assert.equal(evalValue(e, { xs: [] }, () => undefined), true);
 });

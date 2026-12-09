@@ -9,7 +9,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { parseFlow, checkFlow } from "./_helpers.ts";
+import { parseFlow, checkErrs } from "./_helpers.ts";
 import { parseExprCode } from "../src/parser.ts";
 import { evalValue } from "../src/eval.ts";
 
@@ -44,8 +44,8 @@ const CONTRACT = {
 /** 检查一段 flow 源码，返回错误消息。 */
 function errs(src: string): string[] {
   const p = parseFlow(src);
-  if (!p.file) return p.errors.map((e) => e.message);
-  return checkFlow(p.file, CONTRACT as never, "input").errors.map((e) => e.message);
+  if (p.isErr()) return p.error.diagnostics.map((e) => e.message);
+  return checkErrs(p.value, CONTRACT as never, "input");
 }
 
 /** 在固定数据上求值一个表达式。 */

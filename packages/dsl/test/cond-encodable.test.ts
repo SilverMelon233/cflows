@@ -17,7 +17,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import type { FlowContract } from "../../schema/src/field-types.ts";
-import { checkFlow, lowerFlow, parseFlow } from "./_helpers.ts";
+import { parseFlow, checkErrs, checkResult, lowerResult } from "./_helpers.ts";
 
 const CONTRACT: FlowContract = {
   input: {
@@ -34,11 +34,8 @@ const CONTRACT: FlowContract = {
 /** 检查条件源码，返回错误消息（parse 失败也算错误）。 */
 function checkCond(src: string): string[] {
   const parsed = parseFlow(src);
-  if (parsed.errors.length > 0) {
-    return parsed.errors.map((e) => e.message);
-  }
-  const checked = checkFlow(parsed.file!, CONTRACT, "input");
-  return checked.errors.map((e) => e.message);
+  if (parsed.isErr()) return parsed.error.diagnostics.map((e) => e.message);
+  return checkErrs(parsed.value, CONTRACT, "input");
 }
 
 /* ══════════════ ① 内建函数不能直接做条件 ══════════════ */
@@ -64,7 +61,7 @@ test("cond：报错信息给出「先赋给字段」的写法", () => {
   const parsed = parseFlow(`
 if len(input.tags) > 0: output.ok = true;
 `);
-  const checked = checkFlow(parsed.file!, CONTRACT, "input");
+  const checked = checkResult(parsed.unwrapOr(null as never), CONTRACT, "input");
   const hint = checked.errors[0]?.hint ?? "";
   assert.match(hint, /n = len\(xs\)/, "应当提示先赋值");
 });
@@ -92,13 +89,13 @@ test("cond：elementOf 元组混入调用不会静默产出 null 值", () => {
   const parsed = parseFlow(`
 if input.s elementOf ("a", len(input.tags)): output.ok = true;
 `);
-  assert.deepEqual(parsed.errors, [], "语法本身合法");
+  assert.ok(parsed.isOk(), "语法本身合法");
 
-  const checked = checkFlow(parsed.file!, CONTRACT, "input");
+  const checked = checkResult(parsed.value, CONTRACT, "input");
   assert.ok(checked.errors.length > 0, "checker 必须拦住");
 
   /* 即使强行 lower，也不能产出 values 含 null 的条件 */
-  const lowered = lowerFlow(parsed.file!, { name: "t", checked: { ...checked, errors: [] } });
+  const lowered = lowerResult(parsed.unwrapOr(null as never), { name: "t", checked: { ...checked, errors: [] } });
   const conds = (lowered.flow?.nodes ?? [])
     .map((n) => (n as { when?: { values?: readonly unknown[] } }).when)
     .filter((w): w is { values?: readonly unknown[] } => w !== undefined && w.values !== undefined);
@@ -152,8 +149,8 @@ if !(input.s elementOf input.tags): output.ok = false;
  */
 test("cond：模板里的 ${if len(...) > 0} 仍然合法", () => {
   const parsed = parseFlow('p.x = prompt `a${if len(input.tags) > 0}b${endif}`;');
-  assert.deepEqual(parsed.errors, []);
-  const checked = checkFlow(parsed.file!, CONTRACT, "input");
+  assert.ok(parsed.isOk());
+  const checked = checkResult(parsed.value, CONTRACT, "input");
   assert.deepEqual(
     checked.errors.map((e) => e.message),
     [],

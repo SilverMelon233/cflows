@@ -26,7 +26,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { parseFlow, checkFlow, lowerFlow } from "../../dsl/test/_helpers.ts";
+import { parseFlow, checkResult, lowerResult } from "../../dsl/test/_helpers.ts";
 import { templateFieldRefs, templateLocalNames } from "../../dsl/src/template-refs.ts";
 import { renderTemplateSource } from "../../dsl/src/template-render.ts";
 import { storedToDeclared } from "../src/to-declared.ts";
@@ -79,10 +79,10 @@ output.text = llm.text(profile="main", user=p.usr);
 
 function lowered() {
   const parsed = parseFlow(SRC);
-  assert.deepEqual(parsed.errors, [], "应当能解析");
-  const checked = checkFlow(parsed.file!, CONTRACT, "input", MACROS);
+  assert.ok(parsed.isOk(), "应当能解析");
+  const checked = checkResult(parsed.value, CONTRACT, "input", MACROS);
   assert.deepEqual(checked.errors.map((e) => e.message), [], "应当通过检查");
-  const r = lowerFlow(parsed.file!, { name: "t", checked, macros: MACROS });
+  const r = lowerResult(parsed.value, { name: "t", checked, macros: MACROS });
   assert.deepEqual(r.errors.map((e) => e.message), [], "应当能 lower");
   return r;
 }

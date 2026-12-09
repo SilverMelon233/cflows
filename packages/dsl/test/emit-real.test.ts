@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 
 import { emitFlow } from "../src/emit.ts";
 import type { FlowContract } from "../../schema/src/field-types.ts";
-import { checkFlow, lowerFlow, parseFlow } from "./_helpers.ts";
+import { parseFlow, checkResult, lowerResult } from "./_helpers.ts";
 
 /**
  * `emitFlow` 现在返回 `Result` —— 测试里绝大多数用例期望成功，
@@ -35,23 +35,19 @@ const CONTRACT: FlowContract = {
 /** 走一遍完整链：parse → check → lower → emit → parse → check → lower。 */
 function roundtrip(src: string): string {
   const p1 = parseFlow(src);
-  assert.deepEqual(p1.errors.map((e) => e.message), [], "原源码应当能解析");
-  const c1 = checkFlow(p1.file!, CONTRACT, "input");
+  assert.ok(p1.isOk(), "原源码应当能解析");
+  const c1 = checkResult(p1.value, CONTRACT, "input");
   assert.deepEqual(c1.errors.map((e) => e.message), [], "原源码应当通过检查");
-  const l1 = lowerFlow(p1.file!, { name: "t", checked: c1 });
+  const l1 = lowerResult(p1.value, { name: "t", checked: c1 });
   assert.deepEqual(l1.errors.map((e) => e.message), [], "原源码应当能 lower");
 
-  const emitted = mustEmit(p1.file!);
+  const emitted = mustEmit(p1.value);
 
   const p2 = parseFlow(emitted);
-  assert.deepEqual(
-    p2.errors.map((e) => `${e.line}:${e.column} ${e.message}`),
-    [],
-    `生成的源码应当能解析：\n${emitted.slice(0, 600)}`,
-  );
-  const c2 = checkFlow(p2.file!, CONTRACT, "input");
+  assert.ok(p2.isOk(), `生成的源码应当能解析：\n${emitted.slice(0, 600)}`);
+  const c2 = checkResult(p2.value, CONTRACT, "input");
   assert.deepEqual(c2.errors.map((e) => e.message), [], "生成的源码应当通过检查");
-  const l2 = lowerFlow(p2.file!, { name: "t", checked: c2 });
+  const l2 = lowerResult(p2.value, { name: "t", checked: c2 });
   assert.deepEqual(l2.errors.map((e) => e.message), [], "生成的源码应当能 lower");
 
   /*

@@ -176,7 +176,7 @@ test("共用：checkCondExpr 对同一条件给同样结论", () => {
   const typeOf = (e: Parameters<typeof typeOfAst>[0]): FieldType | null =>
     typeOfAst(e, fieldType, () => null, {}, new Map());
 
-  const parse = (code: string) => parseExprCode(code).expr!;
+  const parse = (code: string) => parseExprCode(code).value!;
 
   /* 同一个条件，两种入口（模板 / 直接调）结论一致 */
   assert.ok(checkCondExpr(parse("input.tags > 0"), { typeOf }).length > 0);
@@ -197,7 +197,7 @@ test("共用：checkCondExpr 对同一条件给同样结论", () => {
  * 关键是不能用「整个条件推不出类型」当作**跳过全部规则**的理由。
  */
 test("不跳过：类型缺失时不误报，也不跳过能判的规则", () => {
-  const parse = (code: string) => parseExprCode(code).expr!;
+  const parse = (code: string) => parseExprCode(code).value!;
 
   /* 全部类型都推不出 —— 语义规则拿不到类型，不该凭空报错 */
   assert.deepEqual(checkCondExpr(parse("unknown.x > 0"), { typeOf: () => null }), []);

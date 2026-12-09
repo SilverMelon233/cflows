@@ -7,7 +7,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseFlow, checkFlow } from "./_helpers.ts";
+import { parseFlow, checkErrs } from "./_helpers.ts";
 
 const CONTRACT = {
   input: {
@@ -24,8 +24,8 @@ const CONTRACT = {
 
 function errs(src: string): string[] {
   const p = parseFlow(src);
-  if (!p.file) return p.errors.map((e) => e.message);
-  return checkFlow(p.file, CONTRACT as never, "input").errors.map((e) => e.message);
+  if (p.isErr()) return p.error.diagnostics.map((e) => e.message);
+  return checkErrs(p.value, CONTRACT as never, "input");
 }
 
 test("模板 for：filter 作为容器 → 通过", () => {

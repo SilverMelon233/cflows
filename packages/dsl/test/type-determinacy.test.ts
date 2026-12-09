@@ -23,7 +23,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import type { FlowContract } from "../../schema/src/field-types.ts";
-import { checkFlow, parseFlow } from "./_helpers.ts";
+import { parseFlow, checkErrs } from "./_helpers.ts";
 
 const CONTRACT: FlowContract = {
   input: { kind: "object", fields: { n: { kind: "int" } } },
@@ -32,8 +32,8 @@ const CONTRACT: FlowContract = {
 
 const errors = (src: string): string[] => {
   const p = parseFlow(src);
-  if (p.errors.length > 0) return p.errors.map((e) => e.message);
-  return checkFlow(p.file!, CONTRACT, "input").errors.map((e) => e.message);
+  if (p.isErr()) return p.error.diagnostics.map((e) => e.message);
+  return checkErrs(p.value, CONTRACT, "input");
 };
 
 const ok = (src: string) => assert.deepEqual(errors(src), [], `应当通过：\n${src}`);

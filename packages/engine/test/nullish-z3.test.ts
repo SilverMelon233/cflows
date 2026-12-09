@@ -9,7 +9,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseFlow, checkFlow, lowerFlow } from "../../dsl/test/_helpers.ts";
+import { parseFlow, checkResult, lowerResult } from "../../dsl/test/_helpers.ts";
 import { verifyStoredFlowForPublish } from "../src/verify.ts";
 import { templateFieldRefs, templateLocalNames } from "../../dsl/src/template-refs.ts";
 import { evalValue } from "../../dsl/src/eval.ts";
@@ -22,10 +22,10 @@ const opts = (C: unknown) => ({
 
 async function prove(C: unknown, src: string) {
   const p = parseFlow(src);
-  assert.ok(p.file, "parse");
-  const c = checkFlow(p.file!, C as never, "input");
+  assert.ok(p.isOk(), "parse");
+  const c = checkResult(p.value, C as never, "input");
   assert.deepEqual(c.errors.map((e) => e.message), [], "check");
-  const l = lowerFlow(p.file!, { name: "t", checked: c });
+  const l = lowerResult(p.value, { name: "t", checked: c });
   return verifyStoredFlowForPublish(l.flow!, opts(C) as never);
 }
 

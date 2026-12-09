@@ -30,7 +30,7 @@ import assert from "node:assert/strict";
 
 import type { FlowContract } from "../../schema/src/field-types.ts";
 import type { Stmt } from "../src/ast.ts";
-import { checkFlow, lowerFlow, parseFlow } from "./_helpers.ts";
+import { parseFlow, checkResult, lowerResult } from "./_helpers.ts";
 
 const CONTRACT: FlowContract = {
   input: {
@@ -51,28 +51,20 @@ const CONTRACT: FlowContract = {
 /** 编译到 lower，返回节点（不含 output 汇聚节点）与 AST。 */
 function lower(src: string) {
   const p = parseFlow(src);
-  assert.deepEqual(p.errors.map((e) => e.message), [], `应当能解析：\n${src}`);
+  assert.ok(p.isOk(), `应当能解析：\n${src}`);
 
-  const checked = checkFlow(p.file!, CONTRACT, "input");
-  assert.deepEqual(
-    checked.errors.map((e) => e.message),
-    [],
-    `应当通过检查：\n${src}`,
-  );
+  const checked = checkResult(p.value, CONTRACT, "input");
+  assert.deepEqual(checked.errors.map((e) => e.message), [], `应当通过检查：\n${src}`);
 
-  const l = lowerFlow(p.file!, { name: "t", checked });
-  assert.deepEqual(
-    l.errors.map((e) => e.message),
-    [],
-    `应当能 lower：\n${src}`,
-  );
+  const l = lowerResult(p.value, { name: "t", checked });
+  assert.deepEqual(l.errors.map((e) => e.message), [], `应当能 lower：\n${src}`);
 
   /* output 汇聚节点是全局的，不属于任何语句 —— 单独剔除 */
   const all = l.flow!.nodes;
   const workers = all.filter((n) => n.kind !== "output");
   const outputs = all.filter((n) => n.kind === "output");
 
-  return { file: p.file!, workers, outputs };
+  return { file: p.value, workers, outputs };
 }
 
 /** 展平 AST：返回除 if 包裹外的所有「实体语句」。 */

@@ -15,7 +15,7 @@
  *   engine: toDeclared（物化）→ runDeclaredFlow（调度）
  */
 import { test } from "node:test";
-import { parseFlow, checkFlow, lowerFlow } from "../packages/dsl/test/_helpers.ts";
+import { parseFlow, checkResult, lowerResult } from "../packages/dsl/test/_helpers.ts";
 import assert from "node:assert/strict";
 
 import { templateFieldRefs, templateLocalNames } from "../packages/dsl/src/template-refs.ts";
@@ -37,20 +37,16 @@ const CONTRACT: FlowContract = {
 
 function compile(src: string) {
   const parsed = parseFlow(src);
-  assert.deepEqual(
-    parsed.errors.map((e) => `${e.line}:${e.column} ${e.message}`),
-    [],
-    "应当能解析",
-  );
+  assert.ok(parsed.isOk(), "应当能解析");
 
-  const checked = checkFlow(parsed.file!, CONTRACT, "input");
+  const checked = checkResult(parsed.value, CONTRACT, "input");
   assert.deepEqual(
     checked.errors.map((e) => `${e.line}:${e.column} ${e.message}`),
     [],
     "应当通过类型检查",
   );
 
-  const lowered = lowerFlow(parsed.file!, { name: "test_flow", checked });
+  const lowered = lowerResult(parsed.value, { name: "test_flow", checked });
   assert.deepEqual(
     lowered.errors.map((e) => `${e.line}:${e.column} ${e.message}`),
     [],
@@ -182,8 +178,8 @@ test("集成：z3 证明通过 —— 分支互斥且穷尽", async () => {
 if input.score > 60: output.label = "pass";
 if !(input.score > 60): output.label = "fail";
 `);
-  const checked = checkFlow(parsed.file!, CONTRACT, "input");
-  const lowered = lowerFlow(parsed.file!, { name: "t", checked });
+  const checked = checkResult(parsed.value, CONTRACT, "input");
+  const lowered = lowerResult(parsed.value, { name: "t", checked });
   const verified = await verifyStoredFlowForPublish(lowered.flow!, { contract: CONTRACT });
   assert.ok(verified.isOk(), verified.isErr() ? JSON.stringify(verified.error) : "");
 });
@@ -193,8 +189,8 @@ test("集成：z3 抓到「分支不穷尽」—— 缺 else 时拒绝", async (
 
 if input.score > 60: output.label = "pass";
 `);
-  const checked = checkFlow(parsed.file!, CONTRACT, "input");
-  const lowered = lowerFlow(parsed.file!, { name: "t", checked });
+  const checked = checkResult(parsed.value, CONTRACT, "input");
+  const lowered = lowerResult(parsed.value, { name: "t", checked });
   const verified = await verifyStoredFlowForPublish(lowered.flow!, { contract: CONTRACT });
   /* 只有一条分支 → score <= 60 时没有 output → 应当报覆盖不全 */
   assert.ok(verified.isErr(), "缺 else 应当被 z3 拒绝");

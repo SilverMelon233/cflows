@@ -1,17 +1,21 @@
 /**
- * 测试专用适配层：把新 `Result<_, Failure>` 入口**摊平回旧形态**
- * （`{ value... , errors }`），让测试断言不必改写。
+ * 测试辅助：**直接 re-export 生产函数**（Result 形态），不再摊平。
  *
- * 生产代码用 `Result` + `Failure` 分类（fatal / recoverable）判断能否
- * 继续；测试只关心「有没有错、产物是什么」，所以这里统一摊平。
+ * ## 设计变更
+ *
+ * 早先这里把 `Result<_, Failure>` 摊平成旧形态 `{ file, errors }`，方便
+ * 旧断言。但摊平壳与生产 Result **两套形态并存**，新测试容易误用
+ * （`.isOk()` 报"不是函数"）。现在统一：
+ *
+ *   - 生产函数原样 re-export（`parseFlow`/`checkFlow`/… 都是 Result）
+ *   - 另给**语义化便捷函数**（内部处理 Result），表达「我只要产物 / 我只要错误」
+ *     这类常见意图，避免每处手写 ok/err 判断。
+ *
+ * 测试写法二选一：
+ *   Result 风格：`const r = parseFlow(src); r.isOk() ? r.value : r.error.diagnostics`
+ *   便捷风格：  `parseOk(src)` / `parseErrs(src)`
  */
 
-import { isRecoverable, type Failure, type Diagnostic } from "../src/failure.ts";
-import type { FlowFile, Expr, CondExpr } from "../src/ast.ts";
-import type { PromptFnStmt } from "../src/ast.ts";
-import type { CheckResult } from "../src/checker.ts";
-import type { LowerResult } from "../src/lower.ts";
-import type { AssembleResult, FlowPackage } from "../src/package.ts";
 import {
   parseFlow as _parseFlow,
   parseExprCode as _parseExprCode,
@@ -20,82 +24,93 @@ import {
 import { checkFlow as _checkFlow, checkPromptFns as _checkPromptFns } from "../src/checker.ts";
 import { lowerFlow as _lowerFlow } from "../src/lower.ts";
 import { assemblePackage as _assemblePackage } from "../src/package.ts";
+import type { Failure } from "../src/failure.ts";
+import type { FlowFile, Expr, CondExpr, PromptFnStmt } from "../src/ast.ts";
+import type { CheckResult } from "../src/checker.ts";
+import type { LowerResult } from "../src/lower.ts";
+import type { AssembleResult } from "../src/package.ts";
 
-function diags<T>(f: Failure<T>): readonly Diagnostic[] {
-  return f.diagnostics;
-}
-
-/** 把 RecoverableFailure.partial 取出来；fatal 时用 fallback。 */
-function partialOf<T>(f: Failure<T>, fallback: T): T {
-  return isRecoverable(f) ? f.partial : fallback;
-}
-
-const EMPTY_CHECK: CheckResult = {
-  types: new Map(),
-  producedBy: new Map(),
-  errors: [],
+/* ── 原样导出生产函数（Result 形态） ── */
+export {
+  _parseFlow as parseFlow,
+  _parseExprCode as parseExprCode,
+  _parsePromptFns as parsePromptFns,
+  _checkFlow as checkFlow,
+  _checkPromptFns as checkPromptFns,
+  _lowerFlow as lowerFlow,
+  _assemblePackage as assemblePackage,
 };
 
-export function parseFlow(source: string): {
-  file: FlowFile | null;
-  errors: readonly Diagnostic[];
-} {
-  const r = _parseFlow(source);
-  return r.isOk() ? { file: r.value, errors: [] } : { file: null, errors: diags(r.error) };
+/** 收集一次失败的诊断消息（fatal / recoverable 都有 diagnostics）。 */
+function messages(f: Failure<unknown>): string[] {
+  return f.diagnostics.map((d) => d.message);
 }
 
-export function parseExprCode(code: string): {
-  expr: Expr | CondExpr | null;
-  errors: readonly Diagnostic[];
-} {
+/* ── 便捷：我只要「错误消息列表」（空数组 = 通过） ── */
+
+export function parseErrs(src: string): string[] {
+  const r = _parseFlow(src);
+  return r.isOk() ? [] : messages(r.error);
+}
+export function exprErrs(code: string): string[] {
   const r = _parseExprCode(code);
-  return r.isOk() ? { expr: r.value, errors: [] } : { expr: null, errors: diags(r.error) };
+  return r.isOk() ? [] : messages(r.error);
 }
-
-export function parsePromptFns(source: string): {
-  fns: readonly PromptFnStmt[];
-  errors: readonly Diagnostic[];
-} {
-  const r = _parsePromptFns(source);
-  return r.isOk() ? { fns: r.value, errors: [] } : { fns: [], errors: diags(r.error) };
+export function promptFnErrs(src: string): string[] {
+  const r = _parsePromptFns(src);
+  return r.isOk() ? [] : messages(r.error);
 }
-
-export function checkFlow(
-  ...args: Parameters<typeof _checkFlow>
-): CheckResult {
+export function checkErrs(...args: Parameters<typeof _checkFlow>): string[] {
   const r = _checkFlow(...args);
-  return r.isOk() ? r.value : partialOf(r.error, EMPTY_CHECK);
+  return r.isOk() ? [] : messages(r.error);
+}
+export function lowerErrs(...args: Parameters<typeof _lowerFlow>): string[] {
+  const r = _lowerFlow(...args);
+  return r.isOk() ? [] : messages(r.error);
+}
+export function assembleErrs(pkg: Parameters<typeof _assemblePackage>[0]): string[] {
+  const r = _assemblePackage(pkg);
+  return r.isOk() ? [] : messages(r.error);
+}
+/** 装配结果：成功取 value，recoverable 取 partial，fatal 取空。 */
+export function assembleOk(pkg: Parameters<typeof _assemblePackage>[0]): AssembleResult {
+  const r = _assemblePackage(pkg);
+  if (r.isOk()) return r.value;
+  return r.error.severity === "recoverable"
+    ? r.error.partial
+    : { source: "", origins: [], macros: [], promptFns: [], errors: r.error.diagnostics as AssembleResult["errors"] };
 }
 
-export function checkPromptFns(
-  ...args: Parameters<typeof _checkPromptFns>
-): CheckResult {
-  const r = _checkPromptFns(...args);
-  return r.isOk() ? r.value : partialOf(r.error, EMPTY_CHECK);
+/* ── 便捷：我只要「产物」（成功取 value，失败取 partial 或 fallback） ── */
+
+/** 解析成功 → FlowFile；失败 → null。 */
+export function parseOk(src: string): FlowFile | null {
+  const r = _parseFlow(src);
+  return r.isOk() ? r.value : null;
+}
+/** 解析成功 → Expr；失败 → null。 */
+export function exprOk(code: string): Expr | CondExpr | null {
+  const r = _parseExprCode(code);
+  return r.isOk() ? r.value : null;
+}
+/** 解析成功 → 函数定义；失败 → 空数组。 */
+export function promptFnsOk(src: string): readonly PromptFnStmt[] {
+  const r = _parsePromptFns(src);
+  return r.isOk() ? r.value : [];
+}
+
+const EMPTY_CHECK: CheckResult = { types: new Map(), producedBy: new Map(), errors: [] };
+/** 检查结果：成功取 value，recoverable 取 partial（有错仍可出图），fatal 取空。 */
+export function checkResult(...args: Parameters<typeof _checkFlow>): CheckResult {
+  const r = _checkFlow(...args);
+  if (r.isOk()) return r.value;
+  return r.error.severity === "recoverable" ? r.error.partial : EMPTY_CHECK;
 }
 
 const EMPTY_LOWER = { flow: null, macros: new Map(), errors: [] } as unknown as LowerResult;
-
-export function lowerFlow(
-  ...args: Parameters<typeof _lowerFlow>
-): LowerResult {
+/** 降级结果：成功取 value，recoverable 取 partial，fatal 取空。 */
+export function lowerResult(...args: Parameters<typeof _lowerFlow>): LowerResult {
   const r = _lowerFlow(...args);
-  return r.isOk() ? r.value : partialOf(r.error, EMPTY_LOWER);
-}
-
-const EMPTY_ASSEMBLE: AssembleResult = {
-  source: "",
-  origins: [],
-  macros: [],
-  promptFns: [],
-  errors: [],
-};
-
-export function assemblePackage(pkg: FlowPackage): AssembleResult {
-  const r = _assemblePackage(pkg);
   if (r.isOk()) return r.value;
-  /* fatal（如缺主文件）没有 partial，但要把诊断当 errors 暴露出来 */
-  return isRecoverable(r.error)
-    ? r.error.partial
-    : { ...EMPTY_ASSEMBLE, errors: r.error.diagnostics as AssembleResult["errors"] };
+  return r.error.severity === "recoverable" ? r.error.partial : EMPTY_LOWER;
 }
