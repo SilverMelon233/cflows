@@ -107,3 +107,9 @@ export {
   type PromptFnCatalogInfo,
 } from "./catalog.js";
 export { ARRAY_FNS, getArrayFn, type ArrayFn } from "./array-fns.js";
+
+export {
+  checkFragment,
+  type FragmentIssue,
+  type FragmentCheckInput,
+} from "./fragment-check.js";
