@@ -49,15 +49,93 @@ export interface ArrayFn {
    *   predicate 布尔谓词（`.field op value`）
    */
   readonly second: "key" | "predicate";
+  /** 人读文档（编辑器参考面板用）。 */
+  readonly doc: {
+    readonly summary: string;
+    readonly params: readonly { readonly name: string; readonly type: string }[];
+    readonly returns: string;
+  };
 }
 
 export const ARRAY_FNS: readonly ArrayFn[] = [
-  { name: "map", arity: 2, second: "key" },
-  { name: "filter", arity: 2, second: "predicate" },
-  { name: "sortBy", arity: 2, second: "key" },
-  { name: "count", arity: 2, second: "predicate" },
-  { name: "findFirst", arity: 2, second: "predicate" },
-  { name: "findIndex", arity: 2, second: "predicate" },
+  {
+    name: "map",
+    arity: 2,
+    second: "key",
+    doc: {
+      summary: "把数组每个元素投影成新值（.field / it）",
+      params: [
+        { name: "xs", type: "array<T>" },
+        { name: "proj", type: "投影（.field 或 it）" },
+      ],
+      returns: "array<U>",
+    },
+  },
+  {
+    name: "filter",
+    arity: 2,
+    second: "predicate",
+    doc: {
+      summary: "按谓词过滤数组（保留满足条件的元素）",
+      params: [
+        { name: "xs", type: "array<T>" },
+        { name: "pred", type: "布尔谓词（.field op v / it op v）" },
+      ],
+      returns: "array<T>",
+    },
+  },
+  {
+    name: "sortBy",
+    arity: 2,
+    second: "key",
+    doc: {
+      summary: "按字段投影排序（object 数组）",
+      params: [
+        { name: "xs", type: "array<object>" },
+        { name: "key", type: "投影（.field）" },
+      ],
+      returns: "array<object>",
+    },
+  },
+  {
+    name: "count",
+    arity: 2,
+    second: "predicate",
+    doc: {
+      summary: "数满足谓词的元素个数",
+      params: [
+        { name: "xs", type: "array<T>" },
+        { name: "pred", type: "布尔谓词" },
+      ],
+      returns: "int",
+    },
+  },
+  {
+    name: "findFirst",
+    arity: 2,
+    second: "predicate",
+    doc: {
+      summary: "第一个满足谓词的元素（找不到返回 null）",
+      params: [
+        { name: "xs", type: "array<T>" },
+        { name: "pred", type: "布尔谓词" },
+      ],
+      returns: "T?",
+    },
+  },
+  {
+    name: "findIndex",
+    arity: 2,
+    second: "predicate",
+    doc: {
+      summary: "第一个满足谓词的元素下标（找不到返回 -1）",
+      params: [
+        { name: "xs", type: "array<T>" },
+        { name: "pred", type: "布尔谓词" },
+      ],
+      returns: "int",
+    },
+  },
 ];
 
 /**

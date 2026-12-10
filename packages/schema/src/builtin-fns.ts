@@ -38,6 +38,19 @@
 import type { FieldType } from "./field-type.js";
 import { registerName } from "./names.js";
 
+/** 内建函数的人读文档（给编辑器「函数参考」面板用）。 */
+export interface BuiltinFnDoc {
+  /** 一句话说明。 */
+  readonly summary: string;
+  /**
+   * 参数说明。`type` 是**可读类型串**（`array<T>` / `str` / `int`…），
+   * 表示「期望的类型」；动态形态可写描述（如 `array<T>`）。
+   */
+  readonly params: readonly { readonly name: string; readonly type: string }[];
+  /** 返回类型说明（可读串）。 */
+  readonly returns: string;
+}
+
 /** 一个内建函数的声明。 */
 export interface BuiltinFn {
   readonly name: string;
@@ -65,6 +78,8 @@ export interface BuiltinFn {
    * 抛异常会把整条 flow 打断在一个无法预期的位置。
    */
   readonly eval: (args: readonly unknown[]) => unknown;
+  /** 人读文档（可选；编辑器参考面板用）。 */
+  readonly doc?: BuiltinFnDoc;
 }
 
 /** 数组元素是不是标量（`subsetOf` / `elementOf` 的共同前提）。 */
@@ -267,6 +282,11 @@ export const BUILTIN_FNS: Record<string, BuiltinFn> = {
   len: {
     name: "len",
     ret: { kind: "int" },
+    doc: {
+      summary: "长度：数组元素个数 / 字符串字符数 / 对象字段数",
+      params: [{ name: "v", type: "array<T> | str | object" }],
+      returns: "int",
+    },
     checkArgs: (ts) => {
       if (ts.length !== 1) return `len 需要 1 个参数，实际 ${ts.length} 个`;
       const t = ts[0]!;
@@ -297,6 +317,14 @@ export const BUILTIN_FNS: Record<string, BuiltinFn> = {
   subsetOf: {
     name: "subsetOf",
     ret: { kind: "bool" },
+    doc: {
+      summary: "子集判断：第一个数组的每个元素都在第二个数组里",
+      params: [
+        { name: "xs", type: "array<scalar>" },
+        { name: "allowed", type: "array<scalar>" },
+      ],
+      returns: "bool",
+    },
     checkArgs: (ts) => {
       if (ts.length !== 2) return `subsetOf 需要 2 个参数（子集, 允许集合），实际 ${ts.length} 个`;
       const [a, b] = ts as [FieldType, FieldType];
@@ -329,6 +357,11 @@ export const BUILTIN_FNS: Record<string, BuiltinFn> = {
   trim: {
     name: "trim",
     ret: { kind: "str" },
+    doc: {
+      summary: "去掉字符串首尾空白",
+      params: [{ name: "s", type: "str" }],
+      returns: "str",
+    },
     checkArgs: (ts) =>
       ts.length !== 1
         ? `trim 需要 1 个参数，实际 ${ts.length} 个`
@@ -347,6 +380,14 @@ export const BUILTIN_FNS: Record<string, BuiltinFn> = {
   join: {
     name: "join",
     ret: { kind: "str" },
+    doc: {
+      summary: "把数组用分隔符拼成字符串（跳过 null/空串）",
+      params: [
+        { name: "list", type: "array<scalar>" },
+        { name: "sep", type: "str?（默认 \", \"）" },
+      ],
+      returns: "str",
+    },
     checkArgs: (ts) => {
       if (ts.length < 1 || ts.length > 2) return `join 需要 1~2 个参数，实际 ${ts.length} 个`;
       if (ts[0]!.kind !== "array") return `join 的第一个参数必须是数组，实际是 ${kindName(ts[0])}`;
@@ -374,6 +415,11 @@ export const BUILTIN_FNS: Record<string, BuiltinFn> = {
   oneline: {
     name: "oneline",
     ret: { kind: "str" },
+    doc: {
+      summary: "多行文本压成一行（逐行 trim、丢空行、直接相连）",
+      params: [{ name: "s", type: "str" }],
+      returns: "str",
+    },
     checkArgs: (ts) =>
       ts.length !== 1
         ? `oneline 需要 1 个参数，实际 ${ts.length} 个`
@@ -407,6 +453,15 @@ export const BUILTIN_FNS: Record<string, BuiltinFn> = {
     ret: (ts) => {
       const t = ts[0];
       return t && t.kind === "array" ? t : null;
+    },
+    doc: {
+      summary: "数组切片（end 不含、负数从末尾、越界截断），start/end 可为动态整数",
+      params: [
+        { name: "arr", type: "array<T>" },
+        { name: "start", type: "int?（默认 0）" },
+        { name: "end", type: "int?（默认到末尾）" },
+      ],
+      returns: "array<T>",
     },
     checkArgs: (ts) => {
       if (ts.length < 1 || ts.length > 3) return `slice 需要 1~3 个参数（数组[, start[, end]]），实际 ${ts.length} 个`;
@@ -446,6 +501,11 @@ export const BUILTIN_FNS: Record<string, BuiltinFn> = {
       if (!t || t.kind !== "array") return null;
       return { ...t.items, nullish: true };
     },
+    doc: {
+      summary: "最后一个元素（空数组返回 null）；可接 .field 投影",
+      params: [{ name: "list", type: "array<T>" }],
+      returns: "T?",
+    },
     checkArgs: (ts) =>
       ts.length !== 1
         ? `last 需要 1 个参数，实际 ${ts.length} 个`
@@ -469,6 +529,11 @@ export const BUILTIN_FNS: Record<string, BuiltinFn> = {
     ret: (ts) => {
       const t = ts[0];
       return t && t.kind === "array" ? t : null;
+    },
+    doc: {
+      summary: "标量数组升序排序（数字按大小、字符串按字典序）；object 数组用 sortBy",
+      params: [{ name: "xs", type: "array<scalar>" }],
+      returns: "array<scalar>",
     },
     checkArgs: (ts) => {
       if (ts.length !== 1) return `sort 需要 1 个参数，实际 ${ts.length} 个`;
@@ -496,6 +561,11 @@ export const BUILTIN_FNS: Record<string, BuiltinFn> = {
     ret: (ts) => {
       const t = ts[0];
       return t && t.kind === "array" ? t : null;
+    },
+    doc: {
+      summary: "标量数组去重（保留首次出现顺序）",
+      params: [{ name: "xs", type: "array<scalar>" }],
+      returns: "array<scalar>",
     },
     checkArgs: (ts) => {
       if (ts.length !== 1) return `unique 需要 1 个参数，实际 ${ts.length} 个`;
@@ -529,6 +599,14 @@ export const BUILTIN_FNS: Record<string, BuiltinFn> = {
   includes: {
     name: "includes",
     ret: { kind: "bool" },
+    doc: {
+      summary: "标量数组是否包含某值",
+      params: [
+        { name: "xs", type: "array<scalar>" },
+        { name: "v", type: "scalar（与元素同类型）" },
+      ],
+      returns: "bool",
+    },
     checkArgs: (ts) => {
       if (ts.length !== 2) return `includes 需要 2 个参数（数组, 值），实际 ${ts.length} 个`;
       const [arr, v] = ts as [FieldType, FieldType];
@@ -571,6 +649,11 @@ export const BUILTIN_FNS: Record<string, BuiltinFn> = {
   now: {
     name: "now",
     ret: { kind: "int" },
+    doc: {
+      summary: "当前 Unix 毫秒时间戳（时区无关）",
+      params: [],
+      returns: "int",
+    },
     checkArgs: (ts) => (ts.length === 0 ? null : `now 不接受参数，实际 ${ts.length} 个`),
     eval: () => Date.now(),
   },
@@ -590,6 +673,14 @@ export const BUILTIN_FNS: Record<string, BuiltinFn> = {
   parseTime: {
     name: "parseTime",
     ret: { kind: "int" },
+    doc: {
+      summary: "日期字符串转 Unix 毫秒时间戳（解析失败返回 0）",
+      params: [
+        { name: "v", type: "str" },
+        { name: "tz", type: "str?（默认 UTC）" },
+      ],
+      returns: "int",
+    },
     checkArgs: (ts) => {
       if (ts.length < 1 || ts.length > 2) return `parseTime 需要 1~2 个参数，实际 ${ts.length} 个`;
       if (ts.length === 2 && ts[1]!.kind !== "str") {
@@ -632,6 +723,16 @@ export const BUILTIN_FNS: Record<string, BuiltinFn> = {
   formatTime: {
     name: "formatTime",
     ret: { kind: "str" },
+    doc: {
+      summary: "按模板格式化时间（YYYY/MM/DD/HH/mm/ss/dddd…），可指定时区与语言",
+      params: [
+        { name: "ts", type: "int" },
+        { name: "format", type: "str" },
+        { name: "tz", type: "str?（默认 UTC）" },
+        { name: "locale", type: "str?（默认 zh-CN）" },
+      ],
+      returns: "str",
+    },
     checkArgs: (ts) => {
       if (ts.length < 2 || ts.length > 4) return `formatTime 需要 2~4 个参数，实际 ${ts.length} 个`;
       for (let i = 2; i < ts.length; i++) {
@@ -712,6 +813,14 @@ export const BUILTIN_FNS: Record<string, BuiltinFn> = {
   weekday: {
     name: "weekday",
     ret: { kind: "int" },
+    doc: {
+      summary: "星期几（ISO：1=周一…7=周日）",
+      params: [
+        { name: "v", type: "int | str（时间戳或日期串）" },
+        { name: "tz", type: "str?（默认 UTC）" },
+      ],
+      returns: "int",
+    },
     checkArgs: (ts) =>
       ts.length > 3
         ? `weekday 最多 3 个参数，实际 ${ts.length} 个`

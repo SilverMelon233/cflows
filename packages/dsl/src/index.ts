@@ -97,3 +97,13 @@ export {
   type ErrorLocale,
   type LocalizableError,
 } from "./i18n.js";
+
+export {
+  buildCatalog,
+  extractPromptFns,
+  type CatalogEntry,
+  type CatalogField,
+  type CatalogScope,
+  type PromptFnCatalogInfo,
+} from "./catalog.js";
+export { ARRAY_FNS, getArrayFn, type ArrayFn } from "./array-fns.js";
