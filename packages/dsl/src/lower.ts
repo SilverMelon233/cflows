@@ -464,10 +464,28 @@ class Lowerer {
     }
 
     const from: Record<string, string> = {};
+    const literal: Record<string, unknown> = {};
     for (const a of v.args) {
       const src = fieldOfExpr(a.value);
-      if (src) from[a.name] = src;
-      else this.err(a.pos, `${v.fn} 的参数 ${a.name} 必须是字段引用`);
+      if (src) {
+        from[a.name] = src;
+        continue;
+      }
+      /*
+       * 非字段实参 → **字面量**（配置值）。
+       *
+       * 支持标量与 object/array 字面量（可嵌套），如：
+       *   fn.cfg(timeout=30, ratio=0.5, others={a: 1, b: {c: "x"}})
+       *
+       * 存进 function 节点的 `literal` 映射，运行期优先用常量
+       * （见 nodes.ts 的 runFunction）。求值形态不支持的仍报错。
+       */
+      const lit = literalOf(a.value);
+      if (lit === UNSUPPORTED) {
+        this.err(a.pos, `${v.fn} 的参数 ${a.name} 必须是字段引用或字面量`);
+        continue;
+      }
+      literal[a.name] = lit;
     }
 
     this.nodes.push({
@@ -475,6 +493,7 @@ class Lowerer {
       id: this.ids.alloc("function", first),
       fn: v.fn,
       from,
+      ...(Object.keys(literal).length > 0 ? { literal } : {}),
       ...(Object.keys(to).length > 0 ? { to } : {}),
       ...(when ? { when } : {}),
     });

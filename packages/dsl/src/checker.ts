@@ -45,7 +45,7 @@ import { ownerOf, ownerLabel } from "@silvermelon233/cflows-schema";
 import { typeOfAst, nameToFieldType } from "./expr-type.js";
 import { parseExprCode } from "./parser.js";
 import { templateHelperCalls } from "./template-refs.js";
-import { typeAtPath, resolveInTable, sameShape, fieldKindName, ignoreNullishField, narrowDerived, zodToFieldType } from "@silvermelon233/cflows-schema";
+import { typeAtPath, resolveInTable, sameShape, argAccepts, fieldKindName, ignoreNullishField, narrowDerived, zodToFieldType } from "@silvermelon233/cflows-schema";
 import { TypeEnv, getBuiltinFn, isDynamicRet } from "@silvermelon233/cflows-schema";
 import { toField } from "@silvermelon233/cflows-engine";
 import { unencodableIn } from "./cond-encodable.js";
@@ -1623,7 +1623,12 @@ class Checker {
     const got = rawGot ? narrowDerived(rawGot) : null;
     if (!got) return; /* 推不出：不误报 */
 
-    if (!sameShape(ignoreNullishField(got), ignoreNullishField(want))) {
+    /*
+     * 用 `argAccepts` 而不是 `sameShape` —— 实参方向性判断要放宽：
+     *   int 字面量可传给 z.number()（float）参数，object/array 递归比对。
+     * 见 schema 的 argAccepts 注释。
+     */
+    if (!argAccepts(got, ignoreNullishField(want))) {
       this.err(
         at,
         `${what} 类型不符`,

@@ -416,8 +416,20 @@ function materializeNode(
         ...(when ? { when } : {}),
         impl: async (input) => {
           const args: Record<string, unknown> = {};
-          for (const [param, field] of Object.entries(n.from)) {
-            args[param] = input[field];
+          /*
+           * 实参来源，优先级（与 nodes.ts 的 runFunction 一致）：
+           *   1. literal（配置值常量）
+           *   2. from（world 字段）
+           *   3. 缺省 null
+           */
+          const literal = (n as { literal?: Record<string, unknown> }).literal ?? {};
+          for (const param of Object.keys(spec.inputs)) {
+            if (param in literal) {
+              args[param] = literal[param];
+              continue;
+            }
+            const field = n.from[param];
+            args[param] = field === undefined ? null : input[field];
           }
           const r = await spec.impl(args, {});
           if (r.isErr()) return r as Result<Record<string, unknown>, NodeFailure>;

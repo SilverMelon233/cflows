@@ -52,6 +52,8 @@ export interface FunctionNode<Ctx = unknown> extends CommonNode, Triggerable {
   readonly fn?: string;
   /** 函数参数 ← world 字段 */
   readonly from?: Record<string, string>;
+  /** 函数参数 ← 字面量常量（配置值）；运行期优先于 from */
+  readonly literal?: Record<string, unknown>;
   /** 额外输出目标 */
   readonly to?: Record<string, string>;
 }
@@ -307,16 +309,21 @@ async function runFunction<Ctx>(
   const spec = specR.value;
 
   /*
-   * 组装实参：**函数声明的每个参数都必有一个值**。
+   * 组装实参：**函数声明的每个参数都必有一个值**，优先级：
    *
-   * - 映射了 → 读对应 world 字段（读不到即 null）
-   * - 没映射 → null
+   *   1. literal 有该参数 → 用常量（配置值）
+   *   2. from 映射了该参数 → 读对应 world 字段（读不到即 null）
+   *   3. 都没有 → null
    *
    * 也就是「`key: null` ≡ 不传 key」，缺省一律填 null，与类型层（全部 nullish）
    * 一致。函数实现自行处理 null，不需要再造一套「必填/可选」判定。
    */
   const args: Record<string, unknown> = {};
   for (const param of Object.keys(spec.inputs)) {
+    if (node.literal && param in node.literal) {
+      args[param] = node.literal[param];
+      continue;
+    }
     const field = node.from?.[param];
     args[param] = field === undefined ? null : (input[field] ?? null);
   }

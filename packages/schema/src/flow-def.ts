@@ -123,6 +123,13 @@ export const StoredNodeSchema = z.discriminatedUnion("kind", [
     /** 函数参数 ← world 字段。`{ 参数名: 字段名 }` */
     from: z.record(z.string(), z.string()).default({}),
     /**
+     * 函数参数 ← **字面量常量**（配置值）。`{ 参数名: 值 }`。
+     *
+     * 与 `from` 互补：没接数据源字段的参数可以在这里直接配一个值
+     * （timeout、生效比例、object 配置…）。运行期优先用 literal。
+     */
+    literal: z.record(z.string(), z.unknown()).nullish(),
+    /**
      * 额外把某个输出写到别的字段（可选）。
      *
      * 默认输出是 `<节点id>.<函数输出键>`，每个节点独占自己的命名空间。

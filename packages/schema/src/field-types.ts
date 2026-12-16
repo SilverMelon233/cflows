@@ -149,6 +149,48 @@ export function ignoreNullishField(t: FieldType): FieldType {
 }
 
 /**
+ * **函数实参兼容性**：`got`（实际传入的值类型）能否喂给 `want`（声明的参数类型）。
+ *
+ * 与 `sameShape` 的区别 —— 放宽数值类型：
+ *
+ *    `int`  可以传给 `float` 参数（`30` → `z.number()` 合法；JS 里都是 number）
+ *    `float` 不能传给 `int` 参数（会丢精度，保守拒绝）
+ *
+ * 其余按 `sameShape` 递归（object 逐字段、array 逐元素、enum 比取值集合），
+ * 顶层忽略 nullish（`null` 由运行期兜底，与全参数 nullish 语义一致）。
+ *
+ * 为什么单独一个函数而不是改 `sameShape`：`sameShape` 用于「类型相等」判定
+ * （字段冲突检测、分支合并），那里 int≠float 是**正确**的；只有「实参能不能
+ * 接受」这个方向性判断才该放宽。
+ */
+export function argAccepts(got: FieldType, want: FieldType): boolean {
+  const g = ignoreNullishField(got);
+  const w = ignoreNullishField(want);
+
+  /* 数值放宽：int → float 允许 */
+  if (w.kind === "float" && (g.kind === "int" || g.kind === "float")) return true;
+  if (w.kind === "int" && g.kind === "int") return true;
+
+  /* array：元素递归 */
+  if (w.kind === "array" && g.kind === "array") {
+    return argAccepts(g.items, w.items);
+  }
+
+  /* object：want 的每个字段都要能被 got 提供，且递归兼容 */
+  if (w.kind === "object" && g.kind === "object") {
+    for (const [k, wf] of Object.entries(w.fields)) {
+      const gf = g.fields[k];
+      if (!gf) return false; /* 缺字段 */
+      if (!argAccepts(gf, wf)) return false;
+    }
+    return true;
+  }
+
+  /* 其余退回严格同形（str/bool/enum 等） */
+  return sameShape(g, w);
+}
+
+/**
  * FieldType 的规范字符串（用于报错信息与类型一致性比较）。
  *
  * 序列化成稳定的 JSON 形状，去掉 description（纯注释）。
