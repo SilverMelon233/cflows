@@ -26,7 +26,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { parseFlow, checkResult, lowerResult } from "../../dsl/test/_helpers.ts";
+import { parseFlow, parsePromptFns, checkResult, lowerResult } from "../../dsl/test/_helpers.ts";
 import { templateFieldRefs, templateLocalNames } from "../../dsl/src/template-refs.ts";
 import { renderTemplateSource } from "../../dsl/src/template-render.ts";
 import { storedToDeclared } from "../src/to-declared.ts";
@@ -68,7 +68,13 @@ const MACRO_BODY =
   "\${if len(trim(__f.description)) > 0}\n    > \${__f.description}\${endif}\n" +
   "\${endfor}";
 
-const MACROS = [{ name: "factLines", params: ["facts"], body: MACRO_BODY }];
+/* promptfn（模板体）— lower 会把它并入 StoredFlow.macros（运行期渲染查表） */
+const PROMPTFN_SRC = `promptfn factLines(facts: input.facts):\n  \'\'\'${MACRO_BODY}\'\'\'`;
+const PROMPTFNS = (() => {
+  const r = parsePromptFns(PROMPTFN_SRC);
+  assert.ok(r.isOk(), "promptfn parse 应通过");
+  return r.value;
+})();
 
 const SRC = `
 p.usr = prompt '''# 学情字段
@@ -80,14 +86,14 @@ output.text = llm.text(profile="main", user=p.usr);
 function lowered() {
   const parsed = parseFlow(SRC);
   assert.ok(parsed.isOk(), "应当能解析");
-  const checked = checkResult(parsed.value, CONTRACT, "input", MACROS);
+  const checked = checkResult(parsed.value, CONTRACT, "input", PROMPTFNS);
   assert.deepEqual(checked.errors.map((e) => e.message), [], "应当通过检查");
-  const r = lowerResult(parsed.value, { name: "t", checked, macros: MACROS });
+  const r = lowerResult(parsed.value, { name: "t", checked, promptFns: PROMPTFNS });
   assert.deepEqual(r.errors.map((e) => e.message), [], "应当能 lower");
   return r;
 }
 
-test("lower：宏定义进入 StoredFlow.macros", () => {
+test("lower：promptfn 进入 StoredFlow.macros（运行期查表）", () => {
   const flow = lowered().flow!;
   assert.ok(flow.macros, "StoredFlow 应当带宏表");
   assert.ok(flow.macros["factLines"], "应当有 factLines");

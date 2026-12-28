@@ -21,7 +21,7 @@ function compile(fnSrc: string, flow = FLOW) {
   assert.ok(p.isOk(), "flow parse 应通过");
   const pf = parsePromptFns(fnSrc);
   assert.ok(pf.isOk(), "promptfn parse 应通过");
-  const checked = checkResult(p.value, CONTRACT as never, "input", [], pf.value);
+  const checked = checkResult(p.value, CONTRACT as never, "input", pf.value);
   return { file: p.value, fns: pf.value, checked };
 }
 
@@ -35,7 +35,7 @@ test("promptfn 模板体：定义 + 调用通过类型检查", () => {
 test("promptfn 参数类型不符 → 报错", () => {
   const p = parseFlow('output.text = `${factLines(input.scene)}`;\n');
   const pf = parsePromptFns("promptfn factLines(facts: input.facts):\n  '''x'''\n");
-  const r = checkResult(p.value, CONTRACT as never, "input", [], pf.value);
+  const r = checkResult(p.value, CONTRACT as never, "input", pf.value);
   assert.ok(r.errors.some((e) => /参数.*类型不符/.test(e.message)), "应报参数类型错误");
 });
 
@@ -78,7 +78,7 @@ test("promptfn 互相引用（a↔b）→ 编译期报循环依赖错误", () =>
     "promptfn a(facts: input.facts):\n  '''A${b(input.facts)}'''\n\n" +
       "promptfn b(facts: input.facts):\n  '''B${a(input.facts)}'''\n",
   );
-  const r = checkResult(p.value, CONTRACT as never, "input", [], pf.value);
+  const r = checkResult(p.value, CONTRACT as never, "input", pf.value);
   assert.ok(
     r.errors.some((e) => /递归|循环依赖/.test(e.message)),
     "自环 a↔b 应被编译期拒绝：" + JSON.stringify(r.errors.map((e) => e.message)),
@@ -88,7 +88,7 @@ test("promptfn 互相引用（a↔b）→ 编译期报循环依赖错误", () =>
 test("promptfn 自递归 a→a → 编译期报错", () => {
   const p = parseFlow("output.text = `${a(input.facts)}`;\n");
   const pf = parsePromptFns("promptfn a(facts: input.facts):\n  '''A${a(input.facts)}'''\n");
-  const r = checkResult(p.value, CONTRACT as never, "input", [], pf.value);
+  const r = checkResult(p.value, CONTRACT as never, "input", pf.value);
   assert.ok(r.errors.some((e) => /递归|循环依赖/.test(e.message)));
 });
 

@@ -32,8 +32,9 @@
 import type { Cond, Literal, OpName } from "./cond.js";
 import { leftFieldOf, opDef, otherFieldOf, otherNonNullOf } from "./cond.js";
 import type { FieldType } from "./field-type.js";
-import { fieldKindName } from "./field-types.js";
+import { fieldKindName, isScalarType } from "./field-types.js";
 import { sameShape, ignoreNullishField } from "./field-types.js";
+import { needsNonNull, expectedLiteralType, literalValueFits } from "./cond-rules.js";
 
 /* ══════════════ 问题 ══════════════ */
 
@@ -187,7 +188,7 @@ export function checkCond(
       const expected = expectedLiteralType(leaf.op, t);
       if (expected) {
         for (const lit of leaf.literals) {
-          if (literalFits(expected, lit)) continue;
+          if (literalValueFits(expected, lit)) continue;
           issues.push({
             kind: "literal-out-of-domain",
             field: f ?? "",
@@ -207,7 +208,7 @@ export function checkCond(
         const elem = t.kind === "array" ? t.items : null;
         if (!elem) {
           /* ① 已报 operator-wrong-type，不重复 */
-        } else if (!isScalarKind(elem.kind)) {
+        } else if (!isScalarType(elem.kind)) {
           issues.push({
             kind: "operator-wrong-type",
             op: leaf.op,
@@ -252,46 +253,4 @@ export function checkCond(
 
 /* ══════════════ 辅助 ══════════════ */
 
-/** 这个算子是否要求操作数非 null。 */
-function needsNonNull(op: OpName): boolean {
-  return op !== "eq" && op !== "ne";
-}
 
-function isScalarKind(kind: string): boolean {
-  return kind === "str" || kind === "int" || kind === "float" || kind === "bool" || kind === "enum";
-}
-
-/**
- * 某个算子位置上字面量的**期望类型**。
- *
- * `elementOf` 两个方向：
- *
- *   field 是数组（容器）→ values 是要找的元素 → 期望 = 元素类型
- *   field 是标量（元素）→ values 是集合        → 期望 = 字段自身类型
- *
- * 与运行期一致（运行期也是看容器是不是数组）。
- */
-function expectedLiteralType(op: OpName, fieldType: FieldType): FieldType | null {
-  if (op === "elementOf") {
-    return fieldType.kind === "array" ? fieldType.items : fieldType;
-  }  return null;
-}
-
-/** 一个字面量能否作为该类型的值。 */
-function literalFits(t: FieldType, lit: Literal): boolean {
-  if (lit === null) return t.nullish === true;
-  switch (t.kind) {
-    case "str":
-      return typeof lit === "string";
-    case "int":
-      return typeof lit === "number" && Number.isInteger(lit);
-    case "float":
-      return typeof lit === "number";
-    case "bool":
-      return typeof lit === "boolean";
-    case "enum":
-      return typeof lit === "string" && t.values.includes(lit);
-    default:
-      return false;
-  }
-}

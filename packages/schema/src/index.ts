@@ -13,6 +13,7 @@ export * from "./cond.js";
 export * from "./builtin-fns.js";
 export * from "./names.js";
 export * from "./cond-check.js";
+export * from "./cond-rules.js";
 export * from "./type-env.js";
 export * from "./node-kind.js";
 export * from "./block-assign.js";

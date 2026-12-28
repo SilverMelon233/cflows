@@ -36,6 +36,7 @@
  */
 
 import type { FieldType } from "./field-type.js";
+import { isScalarType, compareScalarKeys } from "./field-types.js";
 import { registerName } from "./names.js";
 
 /** 内建函数的人读文档（给编辑器「函数参考」面板用）。 */
@@ -84,26 +85,7 @@ export interface BuiltinFn {
 
 /** 数组元素是不是标量（`subsetOf` / `elementOf` 的共同前提）。 */
 function isScalarKind(t: FieldType): boolean {
-  return (
-    t.kind === "str" ||
-    t.kind === "int" ||
-    t.kind === "float" ||
-    t.kind === "bool" ||
-    t.kind === "enum"
-  );
-}
-
-/**
- * 标量数组排序的比较器（`sort` 用）。
- *
- * 数字按数值、字符串按字典序、布尔按 false<true；其余（类型混杂或 null）
- * 视为相等（保持稳定）。与 dsl 的 `compareKeys`（按投影键排序）口径一致。
- */
-function compareScalar(a: unknown, b: unknown): number {
-  if (typeof a === "number" && typeof b === "number") return a - b;
-  if (typeof a === "string" && typeof b === "string") return a < b ? -1 : a > b ? 1 : 0;
-  if (typeof a === "boolean" && typeof b === "boolean") return a === b ? 0 : a ? 1 : -1;
-  return 0;
+  return isScalarType(t.kind);
 }
 
 function kindName(t: FieldType | undefined): string {
@@ -547,7 +529,7 @@ export const BUILTIN_FNS: Record<string, BuiltinFn> = {
     eval: ([v]) => {
       if (!Array.isArray(v)) return [];
       /* 数字与字符串分别比较；其余保持原序（稳定，拷贝不原地改） */
-      return [...v].sort(compareScalar);
+      return [...v].sort(compareScalarKeys);
     },
   },
 

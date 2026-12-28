@@ -35,7 +35,7 @@
  */
 
 import type { FieldType } from "@silvermelon233/cflows-schema";
-import { fieldKindName, ignoreNullishField, sameShape } from "@silvermelon233/cflows-schema";
+import { fieldKindName, ignoreNullishField, sameShape, isScalarType, literalTypeFits } from "@silvermelon233/cflows-schema";
 import {
   isBoolExpr,
   isFieldRef,
@@ -66,38 +66,6 @@ export interface CondCheckContext {
    * 缺省 `"cond"`（保守）。
    */
   readonly context?: "cond" | "value";
-}
-
-/** 标量类型（`eq` / `ne` 只对它们有意义）。 */
-function isScalarType(t: FieldType): boolean {
-  return (
-    t.kind === "str" ||
-    t.kind === "int" ||
-    t.kind === "float" ||
-    t.kind === "bool" ||
-    t.kind === "enum"
-  );
-}
-
-/**
- * 字面量能否**充当**目标类型。
- *
- * 允许「被推断」：`"a"` 是 str 字面量，但可以作 enum 字段的取值。
- */
-function literalFits(lit: FieldType, target: FieldType): boolean {
-  switch (target.kind) {
-    case "str":
-      return lit.kind === "str";
-    case "enum":
-      return lit.kind === "str";
-    case "int":
-    case "float":
-      return lit.kind === "int" || lit.kind === "float";
-    case "bool":
-      return lit.kind === "bool";
-    default:
-      return sameShape(ignoreNullishField(lit), ignoreNullishField(target));
-  }
 }
 
 /**
@@ -262,7 +230,7 @@ function checkCompare(
     const cmpWithNull = isNullLiteral(c.left) || isNullLiteral(c.right);
     if (!cmpWithNull) {
       for (const [side, t] of [["左", lt], ["右", rt]] as const) {
-        if (t && !isScalarType(t)) {
+        if (t && !isScalarType(t.kind)) {
           err(
             c.pos,
             `相等比较只支持标量：${side}侧是 ${fieldKindName(t)}`,
@@ -283,8 +251,8 @@ function checkCompare(
   if (lt && rt) {
     const compatible =
       sameShape(ignoreNullishField(lt), ignoreNullishField(rt)) ||
-      literalFits(lt, rt) ||
-      literalFits(rt, lt);
+      literalTypeFits(lt, rt) ||
+      literalTypeFits(rt, lt);
     if (!compatible) {
       err(
         c.pos,
@@ -370,7 +338,7 @@ function checkElementOf(
     for (const item of right) {
       const lit = ctx.typeOf(item);
       if (!lit) continue;
-      if (lt && !literalFits(lit, lt)) {
+      if (lt && !literalTypeFits(lit, lt)) {
         err(
           c.pos,
           `elementOf 的两侧类型不一致`,
@@ -405,7 +373,7 @@ function checkElementOf(
     err(c.pos, `elementOf 的右侧必须是数组：${containerPath} 是 ${fieldKindName(ct)}`);
     return;
   }
-  if (!isScalarType(ct.items)) {
+  if (!isScalarType(ct.items.kind)) {
     err(
       c.pos,
       `elementOf 只支持标量元素：${containerPath} 的元素是 ${fieldKindName(ct.items)}`,
@@ -414,7 +382,7 @@ function checkElementOf(
     return;
   }
 
-  if (lt && !literalFits(lt, ct.items) && !sameShape(ignoreNullishField(lt), ignoreNullishField(ct.items))) {
+  if (lt && !literalTypeFits(lt, ct.items) && !sameShape(ignoreNullishField(lt), ignoreNullishField(ct.items))) {
     err(
       c.pos,
       `elementOf 两侧类型不一致`,

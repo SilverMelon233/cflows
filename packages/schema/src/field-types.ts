@@ -141,6 +141,28 @@ export function sameShape(
   }
 }
 
+/**
+ * 是否是标量类型（str / int / float / bool / enum）。
+ *
+ * 各处原先各写一份（builtin-fns 的 isScalarKind、cond-check 的字符串版、
+ * template-render 的 isScalarFieldType）—— 统一到这里。
+ */
+export function isScalarType(kind: string): boolean {
+  return kind === "str" || kind === "int" || kind === "float" || kind === "bool" || kind === "enum";
+}
+
+/**
+ * 标量排序键比较（`sort` / `sortBy` 共用）。
+ *
+ * 数字按数值、字符串按字典序、布尔 false<true；其余视为相等（保持稳定）。
+ */
+export function compareScalarKeys(a: unknown, b: unknown): number {
+  if (typeof a === "number" && typeof b === "number") return a - b;
+  if (typeof a === "string" && typeof b === "string") return a < b ? -1 : a > b ? 1 : 0;
+  if (typeof a === "boolean" && typeof b === "boolean") return a === b ? 0 : a ? 1 : -1;
+  return 0;
+}
+
 /** 去掉最外层的 nullish（用于「可空 vs 非空」宽容比对）。 */
 export function ignoreNullishField(t: FieldType): FieldType {
   if (t.nullish !== true) return t;

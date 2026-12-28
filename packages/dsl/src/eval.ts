@@ -28,7 +28,7 @@
  * 于是「编译期 when」「运行期 when」「模板里的 if」三处不可能不一致。
  */
 
-import { getBuiltinFn } from "@silvermelon233/cflows-schema";
+import { getBuiltinFn, compareScalarKeys } from "@silvermelon233/cflows-schema";
 import { helperMap } from "@silvermelon233/cflows-helpers";
 import { parseExprCode } from "./parser.js";
 import { getArrayFn, ELEM_ALIAS } from "./array-fns.js";
@@ -543,7 +543,7 @@ function evalArrayFn(
        * 都是数字 → 数值比；都是字符串 → 字典序；其余保持原序（稳定）。
        */
       const keyed = arr.map((el) => ({ el, key: evalSub(el) }));
-      keyed.sort((a, b) => compareKeys(a.key, b.key));
+      keyed.sort((a, b) => compareScalarKeys(a.key, b.key));
       return keyed.map((x) => x.el);
     }
     default:
@@ -551,12 +551,7 @@ function evalArrayFn(
   }
 }
 
-/** 排序键比较：数字/字符串可比；其它视为相等（保持稳定）。 */
-function compareKeys(a: unknown, b: unknown): number {
-  if (typeof a === "number" && typeof b === "number") return a - b;
-  if (typeof a === "string" && typeof b === "string") return a < b ? -1 : a > b ? 1 : 0;
-  return 0;
-}
+
 
 /** 解析 + 求值一段代码（给 `renderTemplate` 的 `evalExpr` 用）。 */
 export function evalCode(code: string, scope: EvalScope, read: FieldReader): unknown {

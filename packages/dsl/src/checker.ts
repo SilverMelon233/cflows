@@ -44,7 +44,6 @@ import { getArrayFn, isElemAliasField } from "./array-fns.js";
 import { ownerOf, ownerLabel } from "@silvermelon233/cflows-schema";
 import { typeOfAst, nameToFieldType } from "./expr-type.js";
 import { parseExprCode } from "./parser.js";
-import { templateHelperCalls } from "./template-refs.js";
 import { typeAtPath, resolveInTable, sameShape, argAccepts, fieldKindName, ignoreNullishField, narrowDerived, zodToFieldType } from "@silvermelon233/cflows-schema";
 import { TypeEnv, getBuiltinFn, isDynamicRet } from "@silvermelon233/cflows-schema";
 import { toField } from "@silvermelon233/cflows-engine";
@@ -53,10 +52,10 @@ import { getFunction } from "@silvermelon233/cflows-engine";
 import type { FlowContract } from "@silvermelon233/cflows-schema";
 import { isBoolExpr } from "./ast.js";
 import { collectWorkers, LLM_SLOT_ARGS, describeExpr } from "./checker-helpers.js";
+import { collectPromptFnSigs, checkPromptFnProblems, type PromptFnSig } from "./promptfn-compile.js";
 
 import type {
   AssignStmt,
-  CondExpr,
   Expr,
   FailStmt,
   FlowFile,
@@ -127,27 +126,15 @@ class Checker {
     return this.env.all();
   }
   /**
-   * 宏表：来自同名 `.prompt-macros` 文件（**不在 `.flow` 里定义**）。
-   *
-   * 纯文本替换，不产生类型 —— 但模板检查要认识这些名字，
-   * 否则调用宏会被报成「未知函数或 helper」。
-   */
-  private readonly macros: Map<string, { name: string; params: readonly string[]; body: string }>;
-  /**
-   * prompt 函数表（`.flow` 里的 `promptfn` 定义）—— 带类型。
+   * prompt 函数签名表（`.flow` 里的 `promptfn` 定义）—— 带类型。
    *
    * 每个函数的**参数类型**与**返回类型**都绑定已有字段（`input.facts`），
    * 编译期据此校验调用方实参、检查函数体、推出调用返回类型。
+   *
+   * 签名解析/环检测/体检查统一在 `promptfn-compile.ts`（与独立校验同一套
+   * 实现）；这里只保存已解析的签名，供调用点类型推导用。
    */
-  private readonly promptFns = new Map<
-    string,
-    {
-      readonly name: string;
-      readonly params: readonly { readonly name: string; readonly type: FieldType }[];
-      readonly ret: FieldType;
-      readonly stmt: PromptFnStmt;
-    }
-  >();
+  private readonly promptSigs = new Map<string, PromptFnSig>();
   private readonly producedBy = new Map<string, Pos>();
   private readonly errors: CheckError[] = [];
   /**
@@ -171,11 +158,9 @@ class Checker {
   constructor(
     private readonly contract?: FlowContract,
     inputKey?: string,
-    macros?: readonly { readonly name: string; readonly params: readonly string[]; readonly body: string }[],
     promptFnDefs?: readonly PromptFnStmt[],
   ) {
     this.inputKey = inputKey ?? "input";
-    this.macros = new Map((macros ?? []).map((m) => [m.name, { ...m, params: [...m.params] }]));
     this.promptFnDefs = promptFnDefs ?? [];
   }
 
@@ -272,216 +257,6 @@ class Checker {
     return t;
   }
 
-  /* ── prompt 函数 ── */
-
-  /**
-   * 解析「字段绑定」→ 类型。`p` 形如 `input.facts` 或 `input.facts[]`
-   * （`[]` 后缀表示取数组元素类型）。
-   */
-  private resolveBind(bind: string, at: Pos): FieldType | null {
-    const wantElem = bind.endsWith("[]");
-    const path = wantElem ? bind.slice(0, -2) : bind;
-    const rawBase = resolveInTable(this.types, path);
-    const base = rawBase ? narrowDerived(rawBase) : null;
-    if (!base) {
-      this.err(
-        at,
-        `promptfn 的类型绑定指向未知字段：${bind}`,
-        `类型只能绑定已有字段（如 input.facts / input.facts[0]）。`,
-      );
-      return null;
-    }
-    if (!wantElem) return base;
-    if (base.kind !== "array") {
-      this.err(at, `promptfn 的 [0] 只能用于数组字段：${bind}`, `该字段不是数组。`);
-      return null;
-    }
-    return base.items;
-  }
-
-  /** 收集一个 promptfn：解析参数/返回类型，登记名字（供调用解析）。 */
-  private collectPromptFn(s: PromptFnStmt): void {
-    if (this.promptFns.has(s.name)) {
-      this.err(s.pos, `promptfn ${s.name} 重复定义`);
-      return;
-    }
-    /* 名字不能与内建/helper/字段冲突 */
-    const owner = ownerOf(s.name);
-    if (owner !== undefined && owner !== "variable") {
-      this.err(s.pos, `名字 "${s.name}" 已被占用，不能用作 promptfn 名`);
-      return;
-    }
-
-    const params: { name: string; type: FieldType }[] = [];
-    for (const p of s.params) {
-      const t = this.resolveBind(p.bind, p.pos);
-      if (!t) return;
-      params.push({ name: p.name, type: t });
-    }
-
-    let ret: FieldType;
-    if (s.returnBind) {
-      const t = this.resolveBind(s.returnBind, s.returnPos ?? s.pos);
-      if (!t) return;
-      ret = t;
-    } else {
-      /* 不写返回 = str；只有模板体合法（表达式体若不写，要求结果是 str） */
-      ret = { kind: "str" };
-    }
-
-    this.promptFns.set(s.name, { name: s.name, params, ret, stmt: s });
-  }
-
-  /**
-   * 检查 promptfn 的调用依赖**无环**（禁止递归）。
-   *
-   * 递归/互相调用会让运行期无限展开，直接编译期拒绝。
-   * 提取每个函数体里调用的 promptfn 名字，建图，DFS 找环。
-   */
-  private checkPromptFnCycles(): void {
-    const names = this.promptFnDefs.map((d) => d.name);
-    const nameSet = new Set(names);
-    /* 名字 → 它直接调用的 promptfn 集合 */
-    const edges = new Map<string, Set<string>>();
-    for (const def of this.promptFnDefs) {
-      const calls = new Set<string>();
-      if (def.body.kind === "template") {
-        for (const c of templateHelperCalls(def.body.body)) {
-          if (nameSet.has(c.helper)) calls.add(c.helper);
-        }
-      } else {
-        this.collectCallNames(def.body.value, calls, nameSet);
-      }
-      edges.set(def.name, calls);
-    }
-
-    /* DFS 三色标记找环 */
-    const WHITE = 0, GRAY = 1, BLACK = 2;
-    const color = new Map<string, number>();
-    for (const n of names) color.set(n, WHITE);
-    const stack: string[] = [];
-    const reported = new Set<string>();
-
-    const dfs = (n: string): void => {
-      color.set(n, GRAY);
-      stack.push(n);
-      for (const m of edges.get(n) ?? []) {
-        const c = color.get(m) ?? WHITE;
-        if (c === GRAY) {
-          /* 找到环：stack 从 m 开始到 n */
-          const idx = stack.indexOf(m);
-          const cycle = [...stack.slice(idx), m];
-          const key = [...cycle].sort().join(",");
-          if (!reported.has(key)) {
-            reported.add(key);
-            const def = this.promptFnDefs.find((d) => d.name === m);
-            this.err(
-              def?.pos ?? { line: 1, column: 1 },
-              `promptfn 存在递归/循环依赖：${cycle.join(" → ")}`,
-              `prompt 函数必须无环（禁止递归）。把公共片段抽成不互相引用的函数。`,
-            );
-          }
-        } else if (c === WHITE) {
-          dfs(m);
-        }
-      }
-      stack.pop();
-      color.set(n, BLACK);
-    };
-    for (const n of names) if ((color.get(n) ?? WHITE) === WHITE) dfs(n);
-  }
-
-  /** 从表达式 AST 里收集引用的 promptfn 名（递归所有子表达式）。 */
-  private collectCallNames(
-    e: Expr | CondExpr,
-    out: Set<string>,
-    nameSet: ReadonlySet<string>,
-  ): void {
-    const visit = (x: unknown): void => {
-      if (!x || typeof x !== "object") return;
-      const node = x as { kind?: string; fn?: string; args?: { value: unknown }[] };
-      if (node.kind === "call" && typeof node.fn === "string" && nameSet.has(node.fn)) {
-        out.add(node.fn);
-      }
-      for (const key of Object.keys(node)) {
-        const v = (node as Record<string, unknown>)[key];
-        if (Array.isArray(v)) v.forEach(visit);
-        else if (v && typeof v === "object") visit(v);
-      }
-    };
-    visit(e);
-  }
-
-  /**
-   * 检查 promptfn 的函数体（模板体 / 表达式体），在独立作用域里绑定形参。
-   */
-  private verifyPromptFn(s: PromptFnStmt): void {
-    const fn = this.promptFns.get(s.name);
-    if (!fn) return; /* 收集阶段已报错 */
-    const paramEnv = new Map<string, FieldType>(fn.params.map((p) => [p.name, p.type]));
-
-    if (s.body.kind === "template") {
-      if (s.returnBind && fn.ret.kind !== "str") {
-        this.err(s.returnPos ?? s.pos,
-          `promptfn ${s.name} 的模板体返回 str，但声明了 ${fieldKindName(fn.ret)} 的返回绑定`,
-          `模板体只能返回 str；要返回别的类型请用表达式体。`);
-      }
-      /* 用独立作用域检查模板：形参当局部变量（类型已定） */
-      const issues = checkTemplateBody(
-        s.body.body,
-        {
-          fieldType: (path) => {
-            const root = path.split(".")[0]!;
-            const pt = paramEnv.get(root);
-            if (pt) return typeAtPath(pt, path.split(".").slice(1).join("."));
-            return resolveInTable(this.env.finalizeAll(), path);
-          },
-          macros: this.macros,
-          promptFns: this.promptFnView(),
-        },
-        s.body.pos,
-      );
-      for (const i of issues) this.err({ line: i.line, column: i.column }, i.message, i.hint);
-      return;
-    }
-
-    /* 表达式体：类型必须与返回类型一致 */
-    const t = this.exprTypeInEnv(s.body.value, paramEnv);
-    if (t && !sameShape(ignoreNullishField(t), ignoreNullishField(fn.ret))) {
-      this.err(s.body.pos,
-        `promptfn ${s.name} 的表达式体类型 ${fieldKindName(t)} 与返回类型 ${fieldKindName(fn.ret)} 不符`);
-    }
-  }
-
-  /**
-   * 在「形参作用域」里求一个表达式的类型。
-   *
-   * 形参名优先于全局字段。其余走全局类型表。
-   */
-  private exprTypeInEnv(
-    e: Expr | CondExpr,
-    locals: ReadonlyMap<string, FieldType>,
-  ): FieldType | null {
-    const typeOfField = (path: string): FieldType | null => {
-      const root = path.split(".")[0]!;
-      const lt = locals.get(root);
-      if (lt) return typeAtPath(lt, path.split(".").slice(1).join("."));
-      const r = resolveInTable(this.types, path);
-      return r ? narrowDerived(r) : null;
-    };
-    const helperRet = (name: string): FieldType | null => {
-      /* promptfn 自身也能被调用：返回类型已知 */
-      const pf = this.promptFns.get(name);
-      if (pf) return pf.ret;
-      return helperTypeOf(name)
-        .map((ht) => zodToFieldType(ht.returns, "output"))
-        .unwrapOr(null);
-    };
-    const t = typeOfAst(e, typeOfField, helperRet, {}, new Map());
-    const fin = t ? this.env.finalize(t) : null;
-    return fin ? narrowDerived(fin) : null;
-  }
-
   /* ── 语句 ── */
 
   /**
@@ -497,10 +272,32 @@ class Checker {
       this.env.seed("output", { kind: "object", fields: { ...this.contract.output } });
       this.producedBy.set("output", { line: 0, column: 0 });
     }
-    for (const s of this.promptFnDefs) this.collectPromptFn(s);
-    this.checkPromptFnCycles();
-    for (const s of this.promptFnDefs) this.verifyPromptFn(s);
+    this.collectPromptFnSignatures();
+    this.verifyPromptFnBodies();
     return { types: this.env.finalizeAll(), producedBy: this.producedBy, errors: this.errors };
+  }
+
+  /** 字段类型查表（契约 + 当前类型表），供共享 promptfn 检查用。 */
+  private promptFnFieldType = (path: string): FieldType | null => {
+    const r = resolveInTable(this.types, path);
+    return r ? narrowDerived(r) : null;
+  };
+
+  /** 第 0.5 步：解析 promptfn 签名（共享实现 `collectPromptFnSigs`）。 */
+  private collectPromptFnSignatures(): void {
+    const { sigs, errorsByName } = collectPromptFnSigs(this.promptFnDefs, this.promptFnFieldType);
+    for (const s of sigs.values()) this.promptSigs.set(s.name, s);
+    for (const errs of errorsByName.values()) for (const e of errs) this.errors.push(e);
+  }
+
+  /** 第 2 步的一部分：依赖/环/函数体（共享实现 `checkPromptFnProblems`）。 */
+  private verifyPromptFnBodies(): void {
+    const { errorsByName } = checkPromptFnProblems(
+      this.promptFnDefs,
+      this.promptSigs,
+      this.promptFnFieldType,
+    );
+    for (const errs of errorsByName.values()) for (const e of errs) this.errors.push(e);
   }
 
   check(file: FlowFile): CheckResult {
@@ -549,9 +346,7 @@ class Checker {
      * 用 `input`/`output` 已 seed 的契约 tree 解析即可（此时还没跑 fixpoint，
      * 但 promptfn 只能绑定 input/output 这类根字段，不依赖用户变量）。
      */
-    for (const s of this.promptFnDefs) this.collectPromptFn(s);
-    /* promptfn 依赖必须无环（递归禁止）—— 编译期直接拒 */
-    this.checkPromptFnCycles();
+    this.collectPromptFnSignatures();
 
     /*
      * 第 1 步：**不动点迭代**登记所有产出。
@@ -603,7 +398,7 @@ class Checker {
      *
      * 此时类型表已稳定，读取检查不会因顺序而误报。
      */
-    for (const s of this.promptFnDefs) this.verifyPromptFn(s);
+    this.verifyPromptFnBodies();
     for (const s of file.stmts) this.verifyStmt(s);
 
     /*
@@ -849,7 +644,7 @@ class Checker {
      * **prompt 函数调用** —— 返回类型已知（绑定的字段类型）。
      * 优先于 builtin/注册函数判断。
      */
-    const pf = this.promptFns.get(v.fn);
+    const pf = this.promptSigs.get(v.fn);
     if (pf) {
       for (const t of s.targets) this.declare(t.path, pf.ret, t.pos);
       return;
@@ -1366,7 +1161,6 @@ class Checker {
         {
           fieldType: (path) => resolveInTable(this.env.finalizeAll(), path),
           aliases: t.aliases,
-          macros: this.macros,
           promptFns: this.promptFnView(),
         },
         t.pos,
@@ -1413,13 +1207,13 @@ class Checker {
   }
 
 
-  /** promptFns → 模板检查用的视图（名字 → 参数类型数组 + 返回类型）。 */
+  /** promptSigs → 模板检查用的视图（名字 → 参数类型数组 + 返回类型）。 */
   private promptFnView(): ReadonlyMap<
     string,
     { readonly params: readonly FieldType[]; readonly ret: FieldType }
   > {
     const m = new Map<string, { params: FieldType[]; ret: FieldType }>();
-    for (const [name, fn] of this.promptFns) {
+    for (const [name, fn] of this.promptSigs) {
       m.set(name, { params: fn.params.map((p) => p.type), ret: fn.ret });
     }
     return m;
@@ -1448,7 +1242,7 @@ class Checker {
     /*
      * **prompt 函数调用**：校验位置参数个数与类型。
      */
-    const pf = this.promptFns.get(v.fn);
+    const pf = this.promptSigs.get(v.fn);
     if (pf) {
       const args = [...v.args].sort((a, b) => Number(a.name) - Number(b.name));
       if (args.length !== pf.params.length) {
@@ -1648,7 +1442,7 @@ class Checker {
    */
   private exprType(e: Expr): import("@silvermelon233/cflows-schema").DerivedType | null {
     const helperRet = (name: string): FieldType | null => {
-      const pf = this.promptFns.get(name);
+      const pf = this.promptSigs.get(name);
       if (pf) return pf.ret;
       return helperTypeOf(name)
         .map((ht) => zodToFieldType(ht.returns, "output"))
@@ -1736,12 +1530,10 @@ export function checkFlow(
   file: FlowFile,
   contract?: FlowContract,
   inputKey?: string,
-  /** 宏表（兼容期，通常为空）。 */
-  macros?: readonly { readonly name: string; readonly params: readonly string[]; readonly body: string }[],
   /** prompt 函数定义（来自 `<flow名>.promptfn` 独立文件，顺序无关）。 */
   promptFnDefs?: readonly PromptFnStmt[],
 ): Result<CheckResult, Failure<CheckResult>> {
-  const r = new Checker(contract, inputKey, macros, promptFnDefs).check(file);
+  const r = new Checker(contract, inputKey, promptFnDefs).check(file);
   /* 有错时 **仍返回 partial**（types/producedBy 可用，供「错误不阻断出图」） */
   return r.errors.length > 0 ? err(recoverable(r.errors, r)) : ok(r);
 }
@@ -1757,7 +1549,7 @@ export function checkPromptFns(
   promptFnDefs: readonly PromptFnStmt[],
   contract?: FlowContract,
 ): Result<CheckResult, Failure<CheckResult>> {
-  const r = new Checker(contract, "input", [], promptFnDefs).checkPromptFnsOnly();
+  const r = new Checker(contract, "input", promptFnDefs).checkPromptFnsOnly();
   return r.errors.length > 0 ? err(recoverable(r.errors, r)) : ok(r);
 }
 

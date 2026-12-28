@@ -36,6 +36,7 @@ import {
   type TplNode,
 } from "./template-ast.js";
 import { evalCode } from "./eval.js";
+import { isScalarType } from "@silvermelon233/cflows-schema";
 
 /** 局部变量环境：`for` 绑定的变量 → 值。 */
 export type Env = Readonly<Record<string, unknown>>;
@@ -252,7 +253,7 @@ function readName(t: unknown): string {
 
 function isScalarFieldType(t: unknown): boolean {
   const k = (t as { kind?: string } | undefined)?.kind;
-  return k === "str" || k === "int" || k === "float" || k === "bool" || k === "enum";
+  return k !== undefined && isScalarType(k);
 }
 
 /* ══════════════ 渲染 ══════════════ */
