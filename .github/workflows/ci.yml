@@ -33,12 +33,12 @@ jobs:
           set -e
           # --force：不用增量信息。tsbuildinfo 会记住「已构建」，
           # 若 dist 被清掉而 buildinfo 还在，tsc 会认为无需重建（实测踩过）。
-          npx tsc -b packages/schema packages/traces packages/helpers packages/engine packages/dsl --force
+          npx tsc -b packages/schema packages/traces packages/helpers packages/engine packages/dsl packages/editor --force
 
       - name: Type check all packages
         run: |
           set -e
-          for p in schema traces helpers engine dsl; do
+          for p in schema traces helpers engine dsl editor; do
             echo "::group::tsc $p"
             npx tsc -p packages/$p/tsconfig.json --noEmit
             echo "::endgroup::"
@@ -53,7 +53,7 @@ jobs:
       - name: Verify published artifacts resolve
         run: |
           set -e
-          for p in schema traces helpers engine dsl; do
+          for p in schema traces helpers engine dsl editor; do
             test -f packages/$p/dist/index.js || { echo "missing dist for $p"; exit 1; }
             test -f packages/$p/dist/index.d.ts || { echo "missing types for $p"; exit 1; }
           done
