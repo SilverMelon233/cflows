@@ -130,6 +130,15 @@ export function defineFunction<In extends z.ZodRawShape, Out extends z.ZodRawSha
   return fn;
 }
 
+/**
+ * `ZodRawShape` 的 value 是 `z.core.$ZodType`（宽类型），而 fn 节点里用
+ * `Record<string, z.ZodType>`。两者是同一运行时对象的两个类型视图 ——
+ * 收成一处转换，别在调用处散落 cast。
+ */
+function asZodRecord(shape: z.ZodRawShape): Record<string, z.ZodType> {
+  return shape as Record<string, z.ZodType>;
+}
+
 export function fnNode<In extends z.ZodRawShape, Out extends z.ZodRawShape>(opts: {
   id: string;
   label?: string;
@@ -141,8 +150,8 @@ export function fnNode<In extends z.ZodRawShape, Out extends z.ZodRawShape>(opts
 }): FunctionNode<unknown> & { __fn: TypedFunction<In, Out> } {
   const { fn } = opts;
 
-  const fnIn = fn.inputs as unknown as Record<string, z.ZodType>;
-  const fnOut = fn.outputs as unknown as Record<string, z.ZodType>;
+  const fnIn: Record<string, z.ZodType> = asZodRecord(fn.inputs);
+  const fnOut: Record<string, z.ZodType> = asZodRecord(fn.outputs);
 
   const inputs: Record<string, z.ZodType> = { ...(opts.extraReads ?? {}) };
   for (const [param, field] of Object.entries(opts.from as Record<string, string | undefined>)) {

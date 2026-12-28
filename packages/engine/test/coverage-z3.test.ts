@@ -86,19 +86,17 @@ test("Z3UnavailableError 是独立的错误类型（不混进「证明失败」�
   assert.match(e.message, /npm install/);
 });
 
-/* ══════════════ isEmpty 的 z3 编码 ══════════════ */
+/* ══════════════ 数组（set codec）的 z3 编码 ══════════════ */
 
+/** 正确的数组 FieldType —— 注意是 `kind`/`items`，不是 JSON Schema 的 `type`。 */
 const arrTable = {
-  tags: { type: "array", items: { type: "string" } },
+  tags: { kind: "array", items: { kind: "str" } },
 } as never;
 
 /**
- * `x isEmpty` 与 `x elementOf ("a")` 必须**互斥**：
- * 空数组不可能含有成员 "a"。
- *
- * 编码依据：`member(m) → ¬empty`（见 coverage.ts 的 memberOf）。
+ * `x isEmpty` 与 `x elementOf ("a")` **不互斥** —— 数组可以既非空又含 "a"。
  */
-test("isEmpty：与 elementOf 互斥（空 ⇏ 有成员）", async () => {
+test("set：isEmpty 与 elementOf 不互斥（非空且含 a 成立）", async () => {
   const r = await unz3(proveMutualExclusion({
     table: arrTable,
     producers: [
@@ -106,16 +104,14 @@ test("isEmpty：与 elementOf 互斥（空 ⇏ 有成员）", async () => {
       { id: "has", when: { field: "tags", op: "elementOf", values: ["a"] } },
     ],
   } as never));
-  assert.equal(r.exclusive, true, JSON.stringify(r));
+  assert.equal(r.exclusive, false, "非空且含 a 两者同时为真");
 });
 
 /**
- * `isEmpty` / `elementOf` 两者**不构成穷尽**：
+ * `isEmpty` / `elementOf` 也不穷尽：
  * 「非空但只含 "b"」既不是空、也不含 "a" —— 这就是缺口。
- *
- * 这个方向是**保守**的：编码不声称 `empty ∨ member(a)` 恒真。
  */
-test("isEmpty：与 elementOf 不穷尽（可能非空且无该成员）", async () => {
+test("set：isEmpty 与 elementOf 不穷尽（可能非空且无该成员）", async () => {
   const r = await unz3(proveExhaustive({
     table: arrTable,
     producers: [
@@ -127,7 +123,7 @@ test("isEmpty：与 elementOf 不穷尽（可能非空且无该成员）", async
 });
 
 /** `isEmpty` 与其否定必然穷尽（排中律）。 */
-test("isEmpty：与自身否定穷尽", async () => {
+test("set：isEmpty 与自身否定穷尽", async () => {
   const r = await unz3(proveExhaustive({
     table: arrTable,
     producers: [
@@ -139,7 +135,7 @@ test("isEmpty：与自身否定穷尽", async () => {
 });
 
 /** `isEmpty` 与其否定互斥（同一取值不可能既空又非空）。 */
-test("isEmpty：与自身否定互斥", async () => {
+test("set：isEmpty 与自身否定互斥", async () => {
   const r = await unz3(proveMutualExclusion({
     table: arrTable,
     producers: [
@@ -148,4 +144,212 @@ test("isEmpty：与自身否定互斥", async () => {
     ],
   } as never));
   assert.equal(r.exclusive, true, JSON.stringify(r));
+});
+
+/** 两个不同成员**不互斥**（容器可同时含 a 与 b）。 */
+test("set：elementOf a 与 elementOf b 不互斥", async () => {
+  const r = await unz3(proveMutualExclusion({
+    table: arrTable,
+    producers: [
+      { id: "a", when: { field: "tags", op: "elementOf", values: ["a"] } },
+      { id: "b", when: { field: "tags", op: "elementOf", values: ["b"] } },
+    ],
+  } as never));
+  assert.equal(r.exclusive, false, "容器可同时含 a 与 b");
+});
+
+/** 同一成员与其否定互斥（含 a 与不含 a 不可能同时成立）。 */
+test("set：elementOf a 与 not(elementOf a) 互斥", async () => {
+  const r = await unz3(proveMutualExclusion({
+    table: arrTable,
+    producers: [
+      { id: "has", when: { field: "tags", op: "elementOf", values: ["a"] } },
+      { id: "notHas", when: { not: { field: "tags", op: "elementOf", values: ["a"] } } },
+    ],
+  } as never));
+  assert.equal(r.exclusive, true, JSON.stringify(r));
+});
+
+/** elementOf a 与其否定穷尽（排中律）。 */
+test("set：elementOf a 与 not(elementOf a) 穷尽", async () => {
+  const r = await unz3(proveExhaustive({
+    table: arrTable,
+    producers: [
+      { id: "has", when: { field: "tags", op: "elementOf", values: ["a"] } },
+      { id: "notHas", when: { not: { field: "tags", op: "elementOf", values: ["a"] } } },
+    ],
+  } as never));
+  assert.equal(r.exhaustive, true, JSON.stringify(r));
+});
+
+/* ══════════════ enum 值域 ══════════════ */
+
+const enumTable = { kind: { kind: "enum", values: ["a", "b", "c"] } } as never;
+
+test("enum：a|b|c 全文覆盖 → exhaustive", async () => {
+  const r = await unz3(proveExhaustive({
+    table: enumTable,
+    producers: [
+      { id: "a", when: { field: "kind", op: "eq", value: "a" } },
+      { id: "b", when: { field: "kind", op: "eq", value: "b" } },
+      { id: "c", when: { field: "kind", op: "eq", value: "c" } },
+    ],
+  } as never));
+  assert.equal(r.exhaustive, true, JSON.stringify(r));
+});
+
+test("enum：漏一个值 → 不 exhaustive", async () => {
+  const r = await unz3(proveExhaustive({
+    table: enumTable,
+    producers: [
+      { id: "a", when: { field: "kind", op: "eq", value: "a" } },
+      { id: "b", when: { field: "kind", op: "eq", value: "b" } },
+    ],
+  } as never));
+  assert.equal(r.exhaustive, false);
+});
+
+test("enum：不同取值互斥", async () => {
+  const r = await unz3(proveMutualExclusion({
+    table: enumTable,
+    producers: [
+      { id: "a", when: { field: "kind", op: "eq", value: "a" } },
+      { id: "b", when: { field: "kind", op: "eq", value: "b" } },
+    ],
+  } as never));
+  assert.equal(r.exclusive, true, JSON.stringify(r));
+});
+
+test("enum：值域之外的字面量不可能命中", async () => {
+  const r = await unz3(proveExhaustive({
+    table: enumTable,
+    producers: [
+      { id: "zz", when: { field: "kind", op: "eq", value: "zz" } },
+    ],
+  } as never));
+  assert.equal(r.exhaustive, false, "zz 不在值域，不会命中任何取值");
+});
+
+/* ══════════════ 数值比较 ══════════════ */
+
+const intTable = { n: { kind: "int" } } as never;
+const floatTable = { f: { kind: "float" } } as never;
+
+test("int：>0 与 <=0 穷尽（数值序完备）", async () => {
+  const r = await unz3(proveExhaustive({
+    table: intTable,
+    producers: [
+      { id: "pos", when: { field: "n", op: "gt", value: 0 } },
+      { id: "nonpos", when: { field: "n", op: "lte", value: 0 } },
+    ],
+  } as never));
+  assert.equal(r.exhaustive, true, JSON.stringify(r));
+});
+
+test("int：>0 与 >5 不互斥（可同时成立）", async () => {
+  const r = await unz3(proveMutualExclusion({
+    table: intTable,
+    producers: [
+      { id: "a", when: { field: "n", op: "gt", value: 0 } },
+      { id: "b", when: { field: "n", op: "gt", value: 5 } },
+    ],
+  } as never));
+  assert.equal(r.exclusive, false);
+});
+
+test("float：用 Real 建模，>=1.5 与 <1.5 穷尽且互斥", async () => {
+  const ex = await unz3(proveExhaustive({
+    table: floatTable,
+    producers: [
+      { id: "hi", when: { field: "f", op: "gte", value: 1.5 } },
+      { id: "lo", when: { field: "f", op: "lt", value: 1.5 } },
+    ],
+  } as never));
+  assert.equal(ex.exhaustive, true, JSON.stringify(ex));
+  const mx = await unz3(proveMutualExclusion({
+    table: floatTable,
+    producers: [
+      { id: "hi", when: { field: "f", op: "gte", value: 1.5 } },
+      { id: "lo", when: { field: "f", op: "lt", value: 1.5 } },
+    ],
+  } as never));
+  assert.equal(mx.exclusive, true);
+});
+
+test("bool：true 与 false 穷尽且互斥", async () => {
+  const boolTable = { flag: { kind: "bool" } } as never;
+  const ex = await unz3(proveExhaustive({
+    table: boolTable,
+    producers: [
+      { id: "t", when: { field: "flag", op: "eq", value: true } },
+      { id: "f", when: { field: "flag", op: "eq", value: false } },
+    ],
+  } as never));
+  assert.equal(ex.exhaustive, true, JSON.stringify(ex));
+  const mx = await unz3(proveMutualExclusion({
+    table: boolTable,
+    producers: [
+      { id: "t", when: { field: "flag", op: "eq", value: true } },
+      { id: "f", when: { field: "flag", op: "eq", value: false } },
+    ],
+  } as never));
+  assert.equal(mx.exclusive, true);
+});
+
+/* ══════════════ 逻辑组合（all / any / not） ══════════════ */
+
+const mixTable = {
+  kind: { kind: "enum", values: ["a", "b"] },
+  n: { kind: "int" },
+} as never;
+
+test("all：c 与 not(c) 穷尽且互斥", async () => {
+  const c = { all: [
+    { field: "n", op: "gt", value: 0 },
+    { field: "kind", op: "eq", value: "a" },
+  ] } as never;
+  const ex = await unz3(proveExhaustive({
+    table: mixTable,
+    producers: [
+      { id: "x", when: c },
+      { id: "nx", when: { not: c } as never },
+    ],
+  } as never));
+  assert.equal(ex.exhaustive, true, JSON.stringify(ex));
+  const mx = await unz3(proveMutualExclusion({
+    table: mixTable,
+    producers: [
+      { id: "x", when: c },
+      { id: "nx", when: { not: c } as never },
+    ],
+  } as never));
+  assert.equal(mx.exclusive, true, JSON.stringify(mx));
+});
+
+test("any：a | b 与 not(a | b) 穷尽", async () => {
+  const c = { any: [
+    { field: "kind", op: "eq", value: "a" },
+    { field: "kind", op: "eq", value: "b" },
+  ] } as never;
+  const ex = await unz3(proveExhaustive({
+    table: mixTable,
+    producers: [
+      { id: "x", when: c },
+      { id: "nx", when: { not: c } as never },
+    ],
+  } as never));
+  assert.equal(ex.exhaustive, true, JSON.stringify(ex));
+});
+
+test("all：条件内的字段不满足时分支不可达", async () => {
+  const r = await unz3(proveExhaustive({
+    table: mixTable,
+    producers: [
+      { id: "p", when: { all: [
+        { field: "n", op: "gt", value: 0 },
+        { field: "n", op: "lt", value: 0 },
+      ] } as never },
+    ],
+  } as never));
+  assert.equal(r.exhaustive, false, "n>0 且 n<0 无解");
 });

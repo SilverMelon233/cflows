@@ -23,7 +23,7 @@
  */
 
 import type { Expr, Pos } from "./ast.js";
-import { ignoreNullishField, sameShape, fieldKindName } from "@silvermelon233/cflows-schema";
+import { compatible, COMPAT_ELEMENT_COEXIST, fieldKindName } from "@silvermelon233/cflows-schema";
 import type { FieldType } from "@silvermelon233/cflows-schema";
 
 /** 一条形状问题。 */
@@ -38,15 +38,11 @@ export interface LiteralShapeIssue {
 /**
  * 判断两个元素类型是否**可共存**于同一个数组。
  *
- * `int` 与 `float` 可共存（数值宽松：结果按 float 算 —— 与函数实参的
- * int→float 放宽同一口径）。其余必须同形（`sameShape`，忽略顶层 nullish）。
+ * 复用统一兼容策略 `COMPAT_ELEMENT_COEXIST`（数值双向 / 其余严格同形 /
+ * 顶层忽略 nullish）—— 与其它三处判断共用一份规则。
  */
 function elementsCompatible(a: FieldType, b: FieldType): boolean {
-  const x = ignoreNullishField(a);
-  const y = ignoreNullishField(b);
-  const numeric = (k: string): boolean => k === "int" || k === "float";
-  if (numeric(x.kind) && numeric(y.kind)) return true;
-  return sameShape(x, y);
+  return compatible(a, b, COMPAT_ELEMENT_COEXIST);
 }
 
 /**

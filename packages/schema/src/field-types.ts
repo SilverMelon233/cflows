@@ -171,45 +171,108 @@ export function ignoreNullishField(t: FieldType): FieldType {
 }
 
 /**
- * **函数实参兼容性**：`got`（实际传入的值类型）能否喂给 `want`（声明的参数类型）。
+ * **类型兼容判断的统一策略** —— 四处调用点各有不同的放宽口径，
+ * 但核心是同一判断。以前各写一份（`argAccepts` / `elementsCompatible` /
+ * template-check 的 `accepts` / `sameShape`），规则相近却分散，改一处容易
+ * 漏另一处。这里收成一个 `compatible(got, want, policy)`。
  *
- * 与 `sameShape` 的区别 —— 放宽数值类型：
+ * 三套策略：
  *
- *    `int`  可以传给 `float` 参数（`30` → `z.number()` 合法；JS 里都是 number）
- *    `float` 不能传给 `int` 参数（会丢精度，保守拒绝）
- *
- * 其余按 `sameShape` 递归（object 逐字段、array 逐元素、enum 比取值集合），
- * 顶层忽略 nullish（`null` 由运行期兜底，与全参数 nullish 语义一致）。
- *
- * 为什么单独一个函数而不是改 `sameShape`：`sameShape` 用于「类型相等」判定
- * （字段冲突检测、分支合并），那里 int≠float 是**正确**的；只有「实参能不能
- * 接受」这个方向性判断才该放宽。
+ *   COMPAT_ARGUMENT        函数实参（方向性：int→float 可，float→int 不可；
+ *                          对象逐字段，want 的字段必须都存在）
+ *   COMPAT_ELEMENT_COEXIST 数组元素能否共存（数值双向：int 与 float 可混用）
+ *   COMPAT_HELPER_ARG      模板 helper 实参（宽：got 可空一律放行；只比 kind，
+ *                          对象内字段不查 —— helper 自己兜）
  */
-export function argAccepts(got: FieldType, want: FieldType): boolean {
-  const g = ignoreNullishField(got);
-  const w = ignoreNullishField(want);
+export interface CompatPolicy {
+  /** 数值放宽方向：`widen` 只允许 int→float；`either` 双向（int↔float）。 */
+  readonly numeric: "widen" | "either";
+  /**
+   * 同 kind 下的结构比较深度：
+   *
+   *   `fields`  对象逐字段（want 的字段必须都存在、递归比），数组递归
+   *   `exact`   严格同形（`sameShape`：字段集 / enum 取值集完全相等）
+   *   `kind`    只比 kind（数组元素仍递归；对象/枚举细节不管）
+   */
+  readonly structural: "fields" | "exact" | "kind";
+  /**
+   * nullish 处理：
+   *
+   *   `ignore`             两端顶层都忽略 nullish（按非空比较）
+   *   `accept-got-nullish` got 可空 → 直接通过（helper 自己处理 null）
+   */
+  readonly nullish: "ignore" | "accept-got-nullish";
+}
 
-  /* 数值放宽：int → float 允许 */
-  if (w.kind === "float" && (g.kind === "int" || g.kind === "float")) return true;
-  if (w.kind === "int" && g.kind === "int") return true;
+export const COMPAT_ARGUMENT: CompatPolicy = {
+  numeric: "widen",
+  structural: "fields",
+  nullish: "ignore",
+};
 
-  /* array：元素递归 */
-  if (w.kind === "array" && g.kind === "array") {
-    return argAccepts(g.items, w.items);
+export const COMPAT_ELEMENT_COEXIST: CompatPolicy = {
+  numeric: "either",
+  structural: "exact",
+  nullish: "ignore",
+};
+
+export const COMPAT_HELPER_ARG: CompatPolicy = {
+  numeric: "either",
+  structural: "kind",
+  nullish: "accept-got-nullish",
+};
+
+/** 按策略判断 `got` 能否充当 `want`（方向性：got 是传入值，want 是期望）。 */
+export function compatible(got: FieldType, want: FieldType, policy: CompatPolicy): boolean {
+  if (policy.nullish === "accept-got-nullish" && got.nullish === true) return true;
+
+  const g = policy.nullish === "ignore" ? ignoreNullishField(got) : got;
+  const w = policy.nullish === "ignore" ? ignoreNullishField(want) : want;
+
+  /* 数值放宽 */
+  if (g.kind !== w.kind) {
+    const gNum = g.kind === "int" || g.kind === "float";
+    const wNum = w.kind === "int" || w.kind === "float";
+    if (policy.numeric === "either" && gNum && wNum) return true;
+    if (policy.numeric === "widen" && w.kind === "float" && gNum) return true;
+    return false;
   }
 
-  /* object：want 的每个字段都要能被 got 提供，且递归兼容 */
-  if (w.kind === "object" && g.kind === "object") {
-    for (const [k, wf] of Object.entries(w.fields)) {
-      const gf = g.fields[k];
-      if (!gf) return false; /* 缺字段 */
-      if (!argAccepts(gf, wf)) return false;
+  if (policy.structural === "kind") {
+    /* 只比 kind；数组元素仍递归（`array<object>` vs `array<str>` 还是要抓） */
+    if (g.kind === "array" && w.kind === "array") {
+      return compatible(g.items, w.items, policy);
     }
     return true;
   }
 
-  /* 其余退回严格同形（str/bool/enum 等） */
+  if (policy.structural === "exact") {
+    return sameShape(g, w);
+  }
+
+  /* structural === "fields"：同 kind，对象逐字段、数组递归，其余同形 */
+  if (g.kind === "array" && w.kind === "array") {
+    return compatible(g.items, w.items, policy);
+  }
+  if (g.kind === "object" && w.kind === "object") {
+    for (const [k, wf] of Object.entries(w.fields)) {
+      const gf = g.fields[k];
+      if (!gf) return false;
+      if (!compatible(gf, wf, policy)) return false;
+    }
+    return true;
+  }
   return sameShape(g, w);
+}
+
+/**
+ * **函数实参兼容性**：`got`（实际传入的值类型）能否喂给 `want`（声明的参数类型）。
+ *
+ * 等价于 `compatible(got, want, COMPAT_ARGUMENT)` —— 保留此名作为语义化入口。
+ * int 可传 float（30 → z.number()）；float 不能传 int（会丢精度）。
+ */
+export function argAccepts(got: FieldType, want: FieldType): boolean {
+  return compatible(got, want, COMPAT_ARGUMENT);
 }
 
 /**

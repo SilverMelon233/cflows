@@ -35,6 +35,13 @@ export function zodDef(schema: unknown): ZodDefView | undefined {
   return v._zod?.def;
 }
 
+/** 取一个 zod schema 的 `description`（未设则 null）。 */
+export function zodDescription(schema: unknown): string | null {
+  if (!schema || typeof schema !== "object") return null;
+  const d = (schema as { description?: unknown }).description;
+  return typeof d === "string" ? d : null;
+}
+
 /**
  * 若调用方调过 `extendZodWithOpenApi(z)`，`zod` schema 上就有 `.openapi(id)`
  * 方法（用来给递归 schema 挂 refId，避免 `zod-to-openapi` 无限展开）。

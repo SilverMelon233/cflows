@@ -217,6 +217,17 @@ function unionKindOf(schema: import("zod").ZodType): string | null {
   return null;
 }
 
+/**
+ * 把强类型 helper 函数收成注册表的通用签名 `HelperFn`。
+ *
+ * `F` 的形参是 `never[]`（逆变），`HelperFn` 要接受 `unknown[]` —— 两者
+ * 在编译期不重叠，但运行时是**同一个函数对象**（实参由调用点按声明校验过）。
+ * 收在这一处 cast，其余代码不碰。
+ */
+function asHelperFn(fn: (...args: never[]) => unknown): HelperFn {
+  return fn as unknown as HelperFn;
+}
+
 export function defineHelper<F extends (...args: never[]) => unknown>(
   name: string,
   fn: F,
@@ -289,7 +300,7 @@ export function defineHelper<F extends (...args: never[]) => unknown>(
    * 「注册了但永远不生效」是最难排查的 bug，所以注册期直接拒。
    */
   claimOrThrow(name, "helper");
-  helperRegistry.set(name, fn as unknown as HelperFn);
+  helperRegistry.set(name, asHelperFn(fn));
   helperTypes.set(name, types);
   globalHelpers = null;
   return fn;

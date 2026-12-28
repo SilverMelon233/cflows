@@ -51,6 +51,7 @@ import type { Pos } from "./ast.js";
 import { parseTemplate } from "./template-ast.js";
 import { checkTemplate, type MacroDef } from "./template-render.js";
 import { getArrayFn } from "./array-fns.js";
+import { compatible, COMPAT_HELPER_ARG } from "@silvermelon233/cflows-schema";
 import { parseExprCode } from "./parser.js";
 import { checkCondExpr } from "./cond-semantics.js";
 import { helperTypeOf, helperTypesAll } from "@silvermelon233/cflows-helpers";
@@ -510,55 +511,14 @@ function isScalarField(t: FieldType): boolean {
 }
 
 /**
- * `got` 能否**充当** `want`（结构兼容，宽进）。
+ * `got` 能否**充当** `want`（模板 helper 实参，宽进）。
  *
- * 与 `sameShape` 的区别：对象允许「多字段」（zod 会 strip 掉多余的），
- * 也允许可空宽松（null 交给 helper 自己兜）。数组递归比较元素。
- *
- * 为什么不用 `sameShape`：helper 的入参 schema 和上游产出的 schema
- * 通常来自**两块独立的定义**，形状很少逐字相同。严格相等会把正常的
- * 调用判成错误（实测踩过：`upcomingBlocks(courses)`）。
+ * 复用统一兼容策略 `COMPAT_HELPER_ARG`：got 可空一律放行、只比 kind
+ * （对象内部字段不查 —— helper 的声明是「它用到的完整 schema」，与上游
+ * 产出不逐字相同；实测 `upcomingBlocks(courses)` 踩过），数组递归比元素。
  */
 function accepts(got: FieldType, want: FieldType): boolean {
-  /* 可空永远接受（helper 内部要自己处理 null） */
-  if (got.nullish === true) return true;
-
-  if (want.kind !== got.kind) {
-    /*
-     * 数值互通：int 可以当 float 用。
-     * 其余 kind 不同一律不接受（str vs int、array vs object 必须报）。
-     */
-    const numeric = (k: string) => k === "int" || k === "float";
-    return numeric(want.kind) && numeric(got.kind);
-  }
-
-  /*
-   * ## 只校验「大形状」，不校验对象内部字段
-   *
-   * helper 的入参声明通常是「它用到的那部分数据的完整 schema」，而实际
-   * 传进来的是上游节点的产出 —— 两块独立定义，字段集几乎不可能一致。
-   *
-   * 实测踩过：`upcomingBlocks(courses)` 的声明写了整个 `ZCourseData`
-   * （13 个字段），而 `course.bundle` 只产出 3 个字段；helper 实现里
-   * 只读 `coursePlans`，所以调用**完全正常**。
-   *
-   * 严格比对字段集会把这个正常调用判成错误，而且改起来很别扭 ——
-   * 要么让上游多产出用不到的字段，要么把 helper 声明改成 `unknown`
-   * （那又丢掉了类型检查）。
-   *
-   * 折中：**校验 kind 这一层**。
-   *
-   *   `join(x)` 里 x 必须是数组      ← 抓得住（array vs object/str）
-   *   `fmtDate(x)` 里 x 必须是字符串  ← 抓得住
-   *   数组元素是对象 vs 字符串        ← 抓得住
-   *   对象内部少了某个键              ← 不抓（helper 自己兜）
-   *
-   * 丢失的只是「对象内部字段级」的精度，换来的是不误报。
-   */
-  if (want.kind === "array" && got.kind === "array") {
-    return accepts(got.items, want.items);
-  }
-  return true;
+  return compatible(got, want, COMPAT_HELPER_ARG);
 }
 
 /**
