@@ -41,6 +41,7 @@ import { helperTypeOf } from "@silvermelon233/cflows-helpers";
 import { checkTemplateBody } from "./template-check.js";
 import { checkCondExpr } from "./cond-semantics.js";
 import { getArrayFn, isElemAliasField } from "./array-fns.js";
+import { checkArrayItems, checkObjectKeys } from "./literal-shape.js";
 import { ownerOf, ownerLabel } from "@silvermelon233/cflows-schema";
 import { typeOfAst, nameToFieldType } from "./expr-type.js";
 import { parseExprCode } from "./parser.js";
@@ -137,6 +138,8 @@ class Checker {
   private readonly promptSigs = new Map<string, PromptFnSig>();
   private readonly producedBy = new Map<string, Pos>();
   private readonly errors: CheckError[] = [];
+  /** 诊断去重键（行:列:消息）—— 同一处不重复报。 */
+  private readonly errKeys = new Set<string>();
   /**
    * 待检查的模板（第二遍统一处理）。
    *
@@ -171,6 +174,13 @@ class Checker {
     code?: import("./i18n.js").ErrorCode,
     params?: Readonly<Record<string, string | number>>,
   ): void {
+    /*
+     * 同一条诊断可能被不同路径重复报出（如 `len([1,"a"])` 的实参既要
+     * 递归校验、又被内建函数分支推一次类型）。按「行:列:消息」去重。
+     */
+    const key = `${at.line}:${at.column}:${message}`;
+    if (this.errKeys.has(key)) return;
+    this.errKeys.add(key);
     this.errors.push({
       line: at.line,
       column: at.column,
@@ -808,17 +818,31 @@ class Checker {
     }
   }
 
-  /** 数组字面量里元素的公共类型（不一致时返回 null）。 */
+  /**
+   * 数组字面量里元素的公共类型。
+   *
+   * 数值宽松：int 与 float 可混用（结果按 float）。
+   *
+   * 元素类型**不一致**（如 `[1, "a"]`）时**取第一个元素的类型兜底**
+   * 而不是返回 null —— 不一致本身由第二遍 `verifyExpr` 的
+   * `checkArrayItems` 报（那里报得准：指向具体元素 + 提示）。
+   * 这里若返回 null，字段会退化成「元素类型未定」，用户看到的是
+   * 一句莫名其妙的错误而不是真正原因。
+   */
   private inferArrayElem(v: Extract<Expr, { kind: "array" }>): FieldType | null {
     if (v.items.length === 0) return null; /* 空数组推不出元素类型 */
     let acc: FieldType | null = null;
+    let hasFloat = false;
     for (const it of v.items) {
-      const t = this.inferLiteral(it);
-      if (!t) return null;
-      if (!acc) { acc = t; continue; }
-      if (!sameShape(ignoreNullishField(acc), ignoreNullishField(t))) return null;
+      /* 字面量走 inferLiteral（不动点早期就能定）；字段/表达式退到 exprType */
+      const raw = this.inferLiteral(it) ?? this.exprType(it as Expr);
+      const t = raw ? narrowDerived(raw) : null;
+      if (!t) continue;
+      if (t.kind === "float") hasFloat = true;
+      if (!acc) acc = t;
     }
-    return acc;
+    if (!acc) return null;
+    return hasFloat ? { kind: "float" } : acc;
   }
 
   /** 字面量表达式的类型（推不出返回 null）。 */
@@ -992,14 +1016,8 @@ class Checker {
       case "field":
         this.lookup(v.path, v.pos);
         return;
-      case "array":
-        for (const it of v.items) this.verifyExpr(it);
-        return;
-      case "object":
-        for (const f of v.fields) this.verifyExpr(f.value);
-        return;
       default:
-        /* 其余（算术/索引/投影…）交给 verifyExpr 统一校验 */
+        /* 其余（数组/对象字面量、算术/索引/投影…）交给 verifyExpr 统一校验 */
         this.verifyExpr(v);
         return;
     }
@@ -1029,13 +1047,32 @@ class Checker {
         this.lookup(e.path, e.pos);
         return;
 
-      case "array":
+      case "array": {
         for (const x of e.items) this.verifyExpr(x, allowProj, allowElem);
+        /*
+         * 元素类型一致性（`[1, "a"]` 要报「不一致」而不是退回「元素类型未定」）。
+         * 类型推不出时 `checkArrayItems` 会跳过这一项，不误报。
+         */
+        const shape = checkArrayItems(
+          e.items,
+          (it) => {
+            const raw = this.exprType(it as Expr);
+            return raw ? narrowDerived(raw) : null;
+          },
+          e.pos,
+        );
+        if (shape) this.err(shape.pos, shape.message, shape.hint);
         return;
+      }
 
-      case "object":
+      case "object": {
         for (const f of e.fields) this.verifyExpr(f.value, allowProj, allowElem);
+        /* 重复键：后者静默覆盖前者 —— 报错 */
+        for (const issue of checkObjectKeys(e.fields)) {
+          this.err(issue.pos, issue.message, issue.hint);
+        }
         return;
+      }
 
       case "call":
         this.verifyCall(e);

@@ -22,6 +22,7 @@
 import type { FieldType, DerivedType } from "@silvermelon233/cflows-schema";
 import { fieldKindName, sameShape, typeAtPath, derivedAtPath, narrowDerived, getBuiltinFn, isDynamicRet } from "@silvermelon233/cflows-schema";
 import { getArrayFn, collectProjFields, collectElemAliasFields, ELEM_ALIAS } from "./array-fns.js";
+import { checkArrayItems, checkObjectKeys } from "./literal-shape.js";
 import { toField } from "@silvermelon233/cflows-engine";
 import { getFunction } from "@silvermelon233/cflows-engine";
 import { isBoolExpr, type CondExpr, type Expr, type Pos } from "./ast.js";
@@ -106,8 +107,26 @@ export function typeOfAst(
         const key = `arr:${e.pos.line}:${e.pos.column}`;
         return newVar ? { kind: "array", items: newVar(key, "array 的元素类型") } : null;
       }
-      const first = typeOfAst(e.items[0]!, typeOfField, helperRet, env, aliases, report, unify, newVar);
-      return first ? { kind: "array", items: first } : null;
+      /*
+       * 逐元素推导（不能只看第一个）——
+       *   · 混合类型（`[1, "a"]`）要报「元素类型不一致」（见 literal-shape）
+       *   · int / float 混用 → 结果按 float
+       */
+      const itemTypes: (DerivedType | null)[] = e.items.map((it) =>
+        typeOfAst(it, typeOfField, helperRet, env, aliases, report, unify, newVar),
+      );
+      const typeAtIdx = new Map<Expr, FieldType | null>();
+      e.items.forEach((it, i) => {
+        const t = itemTypes[i] ?? null;
+        typeAtIdx.set(it, t ? narrowDerived(t) : null);
+      });
+      const shapeIssue = checkArrayItems(e.items, (it) => typeAtIdx.get(it) ?? null, e.pos);
+      if (shapeIssue) report(shapeIssue.pos, shapeIssue.message, shapeIssue.hint);
+      const first = itemTypes[0] ?? null;
+      if (!first) return null;
+      /* 数值混用：int 与 float 共存 → 结果按 float */
+      const items = itemTypes.some((t) => t?.kind === "float") ? { kind: "float" as const } : first;
+      return { kind: "array", items };
     }
     case "object": {
       /*
@@ -124,6 +143,10 @@ export function typeOfAst(
        * 而是一个**没有任何字段**的对象，取任何键都会报错。
        * 与另一分支合并时由 `unify` 补全字段集。
        */
+      /* 重复键：后者静默覆盖前者 —— 报错（见 literal-shape） */
+      for (const issue of checkObjectKeys(e.fields)) {
+        report(issue.pos, issue.message, issue.hint);
+      }
       const fields: Record<string, DerivedType> = {};
       for (const f of e.fields) {
         const t = typeOfAst(f.value, typeOfField, helperRet, env, aliases, report, unify, newVar);
