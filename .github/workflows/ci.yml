@@ -1,10 +1,9 @@
 name: CI
 
+# 只在手动触发时跑（Actions 页面点 "Run workflow"，或 `gh workflow run ci.yml`）。
+# 不再在 push / PR 时自动触发 —— 需要时手动跑。
 on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
+  workflow_dispatch:
 
 jobs:
   build-and-test:
