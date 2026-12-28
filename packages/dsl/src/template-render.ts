@@ -75,7 +75,12 @@ export interface TemplateDeps {
    *
    * 不提供时跳过。
    */
-  readonly checkCond?: (code: string, env: Readonly<Record<string, TypeInfo>>) => readonly { readonly message: string; readonly hint?: string }[];
+  readonly checkCond?: (code: string, env: Readonly<Record<string, TypeInfo>>) => readonly {
+    readonly message: string;
+    readonly hint?: string;
+    readonly code?: import("./i18n.js").ErrorCode;
+    readonly params?: Readonly<Record<string, string | number>>;
+  }[];
   /** 宏表（`.flow` 顶层 `helper` 定义）。 */
   readonly macros?: ReadonlyMap<string, MacroDef>;
 }
@@ -89,6 +94,8 @@ export interface TemplateIssue {
   readonly file?: string | null;
   readonly message: string;
   readonly hint?: string;
+  readonly code?: import("./i18n.js").ErrorCode;
+  readonly params?: Readonly<Record<string, string | number>>;
 }
 
 /**
@@ -126,7 +133,7 @@ export function checkTemplate(
           if (call && macro) {
             /* ── 宏：展开检查 ── */
             if (expanding.has(macro.name)) {
-              issues.push({ ...abs(n.pos), message: `宏 ${macro.name} 递归调用自己` });
+              issues.push({ ...abs(n.pos), message: `宏 ${macro.name} 递归调用自己`, code: "macro-recursive", params: { name: macro.name } });
               continue;
             }
 
@@ -143,13 +150,13 @@ export function checkTemplate(
               /* 表达式体：当插值查类型（形参已绑定 argTypes） */
               const r = deps.typeOf(macro.exprBody, { ...env, ...argTypes });
               if (!r) {
-                issues.push({ ...abs(n.pos), message: `promptfn ${macro.name} 的表达式体无法解析` });
+                issues.push({ ...abs(n.pos), message: `promptfn ${macro.name} 的表达式体无法解析`, code: "macro-expr-unparsable", params: { name: macro.name } });
               }
               continue;
             }
             const parsed = parseTemplate(macro.body, n.pos);
             if (!parsed.ast) {
-              issues.push({ ...abs(n.pos), message: `宏 ${macro.name} 的函数体解析失败` });
+              issues.push({ ...abs(n.pos), message: `宏 ${macro.name} 的函数体解析失败`, code: "macro-body-parse-failed", params: { name: macro.name } });
               continue;
             }
             expanding.add(macro.name);
@@ -160,7 +167,7 @@ export function checkTemplate(
 
           const r = deps.typeOf(n.code, env);
           if (!r) {
-            issues.push({ ...abs(n.pos), message: `插值里的表达式无法解析：${n.code}` });
+            issues.push({ ...abs(n.pos), message: `插值里的表达式无法解析：${n.code}`, code: "template-expr-unparsable", params: { code: n.code } });
             continue;
           }
           if (!r.scalar) {
@@ -168,6 +175,8 @@ export function checkTemplate(
               ...abs(n.pos),
               message: `插值不能是 ${r.name}（会渲染成 [object Object]）`,
               hint: "用 for 展开，或用 helper 转成字符串。",
+              code: "template-nonscalar",
+              params: { kind: r.name },
             });
           }
           continue;
@@ -176,11 +185,11 @@ export function checkTemplate(
         case "for": {
           const iter = deps.typeOf(n.iterable, env);
           if (!iter) {
-            issues.push({ ...abs(n.pos), message: `for 的容器无法解析：${n.iterable}` });
+            issues.push({ ...abs(n.pos), message: `for 的容器无法解析：${n.iterable}`, code: "template-for-unparsable", params: { code: n.iterable } });
             continue;
           }
           if (!iter.name.startsWith("array<")) {
-            issues.push({ ...abs(n.pos), message: `for 只能遍历数组或 map，实际是 ${iter.name}` });
+            issues.push({ ...abs(n.pos), message: `for 只能遍历数组或 map，实际是 ${iter.name}`, code: "template-for-not-array", params: { kind: iter.name } });
             continue;
           }
           const elem = elemTypeOf(iter);
@@ -218,12 +227,12 @@ export function checkTemplate(
                * 或者表达式根本解析不出来，是**确定的问题**，不能静默。
                */
               if (!r && !deps.checkCond) {
-                issues.push({ ...abs(b.pos), message: `if 的条件无法解析：${b.cond}` });
+                issues.push({ ...abs(b.pos), message: `if 的条件无法解析：${b.cond}`, code: "template-cond-unparsable", params: { code: b.cond } });
               }
 
               if (deps.checkCond) {
                 for (const ci of deps.checkCond(b.cond, env)) {
-                  issues.push({ ...abs(b.pos), message: ci.message, ...(ci.hint ? { hint: ci.hint } : {}) });
+                  issues.push({ ...abs(b.pos), message: ci.message, ...(ci.hint ? { hint: ci.hint } : {}), ...(ci.code ? { code: ci.code } : {}), ...(ci.params ? { params: ci.params } : {}) });
                 }
               }
             }

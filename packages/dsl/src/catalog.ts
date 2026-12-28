@@ -23,8 +23,8 @@
  */
 
 import { BUILTIN_FNS, type BuiltinFnDoc } from "@silvermelon233/cflows-schema";
-import { describeZodType, describeType } from "@silvermelon233/cflows-schema";
-import { listFunctions } from "@silvermelon233/cflows-engine";
+import { describeZodType, describeType, zodDef } from "@silvermelon233/cflows-schema";
+import { listFunctions } from "@silvermelon233/cflows-engine/spec";
 import { helperTypesAll } from "@silvermelon233/cflows-helpers";
 import { ARRAY_FNS } from "./array-fns.js";
 import { parsePromptFns } from "./parser.js";
@@ -98,7 +98,7 @@ function typeLabel(t: FieldType | null, loose: boolean, fallback: string): strin
 
 function zodField(schema: z.ZodType): { type: string; optional: boolean; description?: string | null } {
   const doc = describeZodType(schema);
-  const def = (schema as unknown as { _zod?: { def?: { type?: string } } })._zod?.def?.type;
+  const def = zodDef(schema)?.type;
   const optional = def === "optional" || def === "nullish" || def === "default";
   const desc = (schema as unknown as { description?: string }).description ?? null;
   return {

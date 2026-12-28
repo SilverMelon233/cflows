@@ -47,9 +47,9 @@ import { typeOfAst, nameToFieldType } from "./expr-type.js";
 import { parseExprCode } from "./parser.js";
 import { typeAtPath, resolveInTable, sameShape, argAccepts, fieldKindName, ignoreNullishField, narrowDerived, zodToFieldType } from "@silvermelon233/cflows-schema";
 import { TypeEnv, getBuiltinFn, isDynamicRet } from "@silvermelon233/cflows-schema";
-import { toField } from "@silvermelon233/cflows-engine";
+import { toField } from "@silvermelon233/cflows-engine/spec";
 import { unencodableIn } from "./cond-encodable.js";
-import { getFunction } from "@silvermelon233/cflows-engine";
+import { getFunction } from "@silvermelon233/cflows-engine/spec";
 import type { FlowContract } from "@silvermelon233/cflows-schema";
 import { isBoolExpr } from "./ast.js";
 import { collectWorkers, LLM_SLOT_ARGS, describeExpr } from "./checker-helpers.js";
@@ -377,6 +377,8 @@ class Checker {
         { line: 1, column: 1 },
         `类型推导未收敛（迭代 ${iter.rounds} 轮仍有变化）`,
         `通常是字段之间形成了无法确定的循环依赖，如 a = b; b = a;。`,
+        "type-not-converged",
+        { rounds: iter.rounds },
       );
     }
 
@@ -399,6 +401,8 @@ class Checker {
             `空数组/空对象必须能从上下文推出元素类型：\n` +
             `    x = [];          ← 元素类型无人指定\n` +
             `    x = [1, 2, 3];   ← 这样就确定了`,
+          "type-unresolved",
+          { field: u.field, where: u.where },
         );
       }
     }
@@ -636,6 +640,8 @@ class Checker {
         at,
         `字面量类型不符：${field}`,
         `${field} 是 ${fieldKindName(prev)}，这里给的是 ${fieldKindName(literalType)}。`,
+        "literal-type-mismatch",
+        { field },
       );
     }
   }
@@ -692,11 +698,11 @@ class Checker {
       const ret = v.returns;
       const ns = s.targets[0];
       if (!ns) {
-        this.err(v.pos, "llm.object 必须赋给一个字段（作为命名空间）");
+        this.err(v.pos, "llm.object 必须赋给一个字段（作为命名空间）", undefined, "llm-object-needs-target");
         return;
       }
       if (!ret) {
-        this.err(v.pos, "llm.object 缺少 returns= 参数", "用它声明输出的字段形状。");
+        this.err(v.pos, "llm.object 缺少 returns= 参数", "用它声明输出的字段形状。", "llm-object-missing-returns");
         return;
       }
       this.declareObjectNs(ns.path, ret.type, ret.pos);
@@ -746,6 +752,8 @@ class Checker {
         v.pos,
         `函数调用后面不能直接取字段：${v.fn}(...).${v.project}`,
         `先赋值再取字段：\n  r = ${v.fn}(...);\n  a = r.${v.project};`,
+        "projection-forbidden",
+        { fn: v.fn, field: v.project },
       );
       return;
     }
@@ -764,6 +772,8 @@ class Checker {
           `输出个数不符：${v.fn} 只有 1 个输出（${outKeys[0]}），这里接了 ${s.targets.length} 个`,
           `一条赋值只产出一个值。分档/汇总这类结果请让函数返回一个对象，` +
             `再按字段逐个取：a = f(...); b = a.字段;`,
+          "return-count-mismatch",
+          { fn: v.fn, n: 1, m: s.targets.length },
         );
         return;
       }
@@ -802,6 +812,7 @@ class Checker {
         s.pos,
         `赋值左侧只能是单个目标：${v.fn} 有 ${outKeys.length} 个输出（${outKeys.join(", ")}）`,
         `先接住整个对象再取字段：\n  r = ${v.fn}(...);\n  a = r.${outKeys[0]};`,
+        "no-single-target",
       );
       return;
     }
@@ -810,7 +821,7 @@ class Checker {
   /** `llm.object` 的 returns：把内联类型展开成 `ns.<key>`。 */
   private declareObjectNs(ns: string, t: TypeExpr, at: Pos): void {
     if (t.kind !== "object") {
-      this.err(at, `llm.object 的 returns 必须是 object 类型`, `当前是 ${fieldKindName(t)}`);
+      this.err(at, `llm.object 的 returns 必须是 object 类型`, `当前是 ${fieldKindName(t)}`, "llm-returns-not-object");
       return;
     }
     for (const [key, ft] of Object.entries(t.fields)) {
@@ -921,6 +932,8 @@ class Checker {
         `拆成两条语句，用中间字段串起来：\n` +
         `    t = ${first.name}(...);\n` +
         `    output.x = ${extra.name}(... = t);`,
+      "multiple-workers",
+      { n: workers.length, names: workers.map((w) => w.name).join(", ") },
     );
   }
 
@@ -972,6 +985,8 @@ class Checker {
           `目标字段没有类型：${t.path}`,
           `assign 不声明类型。要定义新字段，用 input / 函数调用 / llm.object；` +
             `要写响应字段，确保场景契约里有它。`,
+          "target-no-type",
+          { field: t.path },
         );
       }
     }
@@ -1001,7 +1016,7 @@ class Checker {
         typeOf: (e) => { const r = this.exprType(e); return r ? narrowDerived(r) : null; },
         context: "value",
       })) {
-        this.err(issue.pos, issue.message, issue.hint);
+        this.err(issue.pos, issue.message, issue.hint, issue.code, issue.params);
       }
       return;
     }
@@ -1061,7 +1076,7 @@ class Checker {
           },
           e.pos,
         );
-        if (shape) this.err(shape.pos, shape.message, shape.hint);
+        if (shape) this.err(shape.pos, shape.message, shape.hint, shape.code, shape.params);
         return;
       }
 
@@ -1069,7 +1084,7 @@ class Checker {
         for (const f of e.fields) this.verifyExpr(f.value, allowProj, allowElem);
         /* 重复键：后者静默覆盖前者 —— 报错 */
         for (const issue of checkObjectKeys(e.fields)) {
-          this.err(issue.pos, issue.message, issue.hint);
+          this.err(issue.pos, issue.message, issue.hint, issue.code, issue.params);
         }
         return;
       }
@@ -1133,7 +1148,7 @@ class Checker {
       case "proj":
         if (!allowProj) {
           this.err(e.pos, `投影 .${e.field} 只能用在数组函数的参数里`,
-            "如 map(xs, .field) / filter(xs, .field == v)。");
+            "如 map(xs, .field) / filter(xs, .field == v)。", "proj-outside-array-fn", { field: e.field });
         }
         return;
 
@@ -1203,7 +1218,13 @@ class Checker {
         t.pos,
       );
       for (const i of issues) {
-        this.err({ line: i.line, column: i.column, ...(i.file !== undefined ? { file: i.file } : {}) }, i.message, i.hint);
+        this.err(
+          { line: i.line, column: i.column, ...(i.file !== undefined ? { file: i.file } : {}) },
+          i.message,
+          i.hint,
+          i.code,
+          i.params,
+        );
       }
     }
   }
@@ -1283,7 +1304,7 @@ class Checker {
     if (pf) {
       const args = [...v.args].sort((a, b) => Number(a.name) - Number(b.name));
       if (args.length !== pf.params.length) {
-        this.err(v.pos, `promptfn ${v.fn} 需要 ${pf.params.length} 个参数，传了 ${args.length} 个`);
+        this.err(v.pos, `promptfn ${v.fn} 需要 ${pf.params.length} 个参数，传了 ${args.length} 个`, undefined, "promptfn-arg-count", { fn: v.fn, want: pf.params.length, got: args.length });
         return;
       }
       args.forEach((a, i) => {
@@ -1294,7 +1315,9 @@ class Checker {
         if (got && !sameShape(ignoreNullishField(got), ignoreNullishField(want.type))) {
           this.err(a.value.pos,
             `promptfn ${v.fn} 的第 ${i + 1} 个参数（${want.name}）类型不符`,
-            `要 ${fieldKindName(want.type)}，实际是 ${fieldKindName(got)}。`);
+            `要 ${fieldKindName(want.type)}，实际是 ${fieldKindName(got)}。`,
+            "promptfn-arg-type",
+            { fn: v.fn, index: i + 1, name: want.name, want: fieldKindName(want.type), got: fieldKindName(got) });
         }
       });
       return;
@@ -1337,6 +1360,8 @@ class Checker {
               `先把结果赋给一个字段：\n` +
               `    t = ${a.name === "user" ? "trim(input.text)" : "..."};\n` +
               `    output.x = ${v.fn}(profile=..., ${a.name}=t);`,
+            "llm-arg-not-field",
+            { fn: v.fn, name: a.name, kind: describeExpr(a.value) },
           );
         }
         this.verifyExpr(a.value);
@@ -1363,7 +1388,7 @@ class Checker {
        */
       if (inferred.every((t): t is FieldType => t !== null)) {
         const bad = builtin.checkArgs(inferred);
-        if (bad) this.err(v.pos, bad);
+        if (bad) this.err(v.pos, bad, undefined, "builtin-arg-invalid", { fn: v.fn, detail: bad });
       }
       return;
     }
@@ -1378,7 +1403,7 @@ class Checker {
       .map((spec) => ({ kind: "function" as const, spec }))
       .orElse(() => helperTypeOf(v.fn).map((ht) => ({ kind: "helper" as const, ht })));
     if (found.isErr()) {
-      this.err(v.pos, `未知函数或 helper：${v.fn}`);
+      this.err(v.pos, `未知函数或 helper：${v.fn}`, undefined, "unknown-function-or-helper", { fn: v.fn });
       return;
     }
     if (found.value.kind === "helper") {
@@ -1394,6 +1419,8 @@ class Checker {
           a.pos,
           `函数 ${v.fn} 没有参数 ${a.name}`,
           `可用参数：${Object.keys(spec.inputs).join(", ")}`,
+          "unknown-arg",
+          { fn: v.fn, name: a.name },
         );
         continue;
       }
@@ -1405,7 +1432,7 @@ class Checker {
       const t = toField(schema);
       const required = t !== null && t.nullish !== true;
       if (required && !v.args.some((a) => a.name === name)) {
-        this.err(v.pos, `${v.fn} 缺少必填参数 ${name}`);
+        this.err(v.pos, `${v.fn} 缺少必填参数 ${name}`, undefined, "missing-arg", { fn: v.fn, name });
       }
     }
   }
@@ -1419,7 +1446,7 @@ class Checker {
   private verifyArrayFn(v: Extract<Expr, { kind: "call" }>): void {
     const args = [...v.args].sort((a, b) => Number(a.name) - Number(b.name));
     if (args.length !== 2) {
-      this.err(v.pos, `${v.fn} 需要 2 个参数（数组, 谓词/投影），传了 ${args.length} 个`);
+      this.err(v.pos, `${v.fn} 需要 2 个参数（数组, 谓词/投影），传了 ${args.length} 个`, undefined, "array-fn-arity", { fn: v.fn, got: args.length });
       return;
     }
     this.verifyExpr(args[0]!.value);
@@ -1464,6 +1491,8 @@ class Checker {
         at,
         `${what} 类型不符`,
         `要 ${fieldKindName(want)}，实际 ${fieldKindName(got)}。`,
+        "arg-type-mismatch",
+        { fn: what, index: 0, want: fieldKindName(want), got: fieldKindName(got) },
       );
     }
   }
@@ -1512,7 +1541,7 @@ class Checker {
   private verifyFail(s: FailStmt): void {
     for (const f of s.interpolates) {
       if (!resolveInTable(this.types, f)) {
-        this.err(s.pos, `fail 消息引用了未知字段：${f}`);
+        this.err(s.pos, `fail 消息引用了未知字段：${f}`, undefined, "fail-unknown-field", { field: f });
       }
     }
   }
@@ -1535,7 +1564,7 @@ class Checker {
      * `${if ...}` 是立即求值，不需要它。
      */
     for (const issue of unencodableIn(c)) {
-      this.err(issue.pos, issue.message, issue.hint);
+      this.err(issue.pos, issue.message, issue.hint, issue.code, issue.params);
     }
 
     /*
@@ -1548,7 +1577,7 @@ class Checker {
      * `checkCondExpr`，**没有任何跳过分支**。
      */
     for (const issue of checkCondExpr(c, { typeOf: (e) => { const r = this.exprType(e); return r ? narrowDerived(r) : null; } })) {
-      this.err(issue.pos, issue.message, issue.hint);
+      this.err(issue.pos, issue.message, issue.hint, issue.code, issue.params);
     }
 
     /*

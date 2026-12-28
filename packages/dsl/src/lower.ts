@@ -45,7 +45,7 @@ import {
 import type { StoredFlow, StoredNode } from "@silvermelon233/cflows-schema";
 import { getBuiltinFn, type Cond } from "@silvermelon233/cflows-schema";
 import { getArrayFn } from "./array-fns.js";
-import { getFunction } from "@silvermelon233/cflows-engine";
+import { getFunction } from "@silvermelon233/cflows-engine/spec";
 import { exprToSource } from "./emit.js";
 import { isBoolExpr, isFieldRef, isLiteralExpr, literalValueOf as literalValOf } from "./ast.js";
 

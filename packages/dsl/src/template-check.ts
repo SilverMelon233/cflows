@@ -114,6 +114,7 @@ export function checkTemplateBody(
         column: first?.column ?? startPos.column,
         ...(startPos.file !== undefined ? { file: startPos.file } : {}),
         message: "模板解析失败",
+        code: "template-parse-failed",
         hint:
           (tpl.errors ?? [])
             .slice(0, 3)
@@ -127,7 +128,7 @@ export function checkTemplateBody(
 
   /* ── ② 结构 / 插值 / 条件 / 迭代 ── */
   /** 表达式类型诊断（`x + 1` 里 x 不是数值之类），带 Pos。 */
-  const exprIssues: { pos: Pos; message: string; hint?: string }[] = [];
+  const exprIssues: { pos: Pos; message: string; hint?: string; code?: import("./i18n.js").ErrorCode; params?: Readonly<Record<string, string | number>> }[] = [];
 
   const structural = checkTemplate(
     tpl.ast.nodes,
@@ -158,6 +159,8 @@ export function checkTemplateBody(
       column: i.pos.column,
       message: i.message,
       ...(i.hint ? { hint: i.hint } : {}),
+      ...(i.code ? { code: i.code } : {}),
+      ...(i.params ? { params: i.params } : {}),
     })),
     ...structural,
   );
@@ -226,6 +229,8 @@ function helperRefIssues(
             line: startPos.line + (call.pos?.line ?? 1) - 1,
             column: call.pos?.column ?? startPos.column,
             message: bad,
+            code: "builtin-arg-invalid",
+            params: { fn: call.helper, detail: bad },
           });
         }
       }
@@ -254,6 +259,8 @@ function helperRefIssues(
               column: call.pos?.column ?? startPos.column,
               message: `promptfn ${call.helper} 的第 ${i + 1} 个参数类型不符`,
               hint: `要 ${fieldKindName(want)}，实际是 ${fieldKindName(got)}。`,
+              code: "template-promptfn-arg-type",
+              params: { fn: call.helper, index: i + 1, want: fieldKindName(want), got: fieldKindName(got) },
             });
           }
         });
@@ -292,6 +299,8 @@ function helperRefIssues(
         column: call.pos?.column ?? startPos.column,
         message: `未知函数或 helper：${call.helper}`,
         hint: `可用的名字见 helperNames()；自定义用 defineHelper 注册。`,
+        code: "helper-unknown",
+        params: { fn: call.helper },
       });
       continue;
     }
@@ -305,6 +314,8 @@ function helperRefIssues(
           column: call.pos?.column ?? startPos.column,
           message: `${call.helper} 只声明了 ${types.args.length} 个参数，模板传了 ${call.args.length} 个`,
           hint: types.rest ? undefined : "把它声明成变长（rest）或多传的参数没用。",
+          code: "helper-arg-count",
+          params: { fn: call.helper, want: types.args.length, got: call.args.length },
         });
         break;
       }
@@ -343,6 +354,8 @@ function helperRefIssues(
           column: call.pos?.column ?? startPos.column,
           message: `${call.helper} 的第 ${arg.index + 1} 个参数类型不符`,
           hint: `要 ${fieldKindName(wantType)}，实际是 ${fieldKindName(got)}（${arg.field}）。`,
+          code: "helper-arg-type",
+          params: { fn: call.helper, index: arg.index + 1, want: fieldKindName(wantType), got: fieldKindName(got) },
         });
       }
     }
@@ -359,7 +372,7 @@ function templateExprType(
   env: Readonly<Record<string, { readonly name: string; readonly raw?: unknown }>>,
   ctx: TemplateCheckContext,
   aliases: ReadonlyMap<string, FieldType>,
-  exprIssues?: { pos: Pos; message: string; hint?: string }[],
+  exprIssues?: { pos: Pos; message: string; hint?: string; code?: import("./i18n.js").ErrorCode; params?: Readonly<Record<string, string | number>> }[],
 ): FieldType | null {
   const parsed = parseExprCode(code);
   if (parsed.isErr()) return null;
@@ -382,7 +395,7 @@ function exprType(
    *
    * **调用方必须传**，否则 `x + 1`（x 是 str）这类错误会被静默忽略。
    */
-  exprIssues: { pos: Pos; message: string; hint?: string }[] = [],
+  exprIssues: { pos: Pos; message: string; hint?: string; code?: import("./i18n.js").ErrorCode; params?: Readonly<Record<string, string | number>> }[] = [],
 ): FieldType | null {
   const typeOfField = (path: string): FieldType | null => {
     const seg = path.split(".")[0]!;
@@ -431,8 +444,8 @@ function exprType(
      * `checkTemplate` 只查「插值类型能不能推出」，查不出这个。
      * 现在把诊断收集进 `exprIssues`，由调用方合并进问题列表。
      */
-    (pos, message, hint) => {
-      exprIssues.push({ pos, message, ...(hint ? { hint } : {}) });
+    (pos, message, hint, code, params) => {
+      exprIssues.push({ pos, message, ...(hint ? { hint } : {}), ...(code ? { code } : {}), ...(params ? { params } : {}) });
     },
   );
   return t ? narrowDerived(t) : null;
@@ -455,7 +468,7 @@ function templateCondIssues(
   env: Readonly<Record<string, { readonly name: string; readonly raw?: unknown }>>,
   ctx: TemplateCheckContext,
   aliases: ReadonlyMap<string, FieldType>,
-): { message: string; hint?: string }[] {
+): { message: string; hint?: string; code?: import("./i18n.js").ErrorCode; params?: Readonly<Record<string, string | number>> }[] {
   const parsed = parseExprCode(code);
   if (parsed.isErr()) return [];
 
@@ -475,15 +488,15 @@ function templateCondIssues(
    * 类型诊断与语义诊断都要收集 —— 两者都是「条件的问题」，
    * 不能因为一个是「推不出类型」就丢掉另一个。
    */
-  const typeIssues: { pos: Pos; message: string; hint?: string }[] = [];
+  const typeIssues: { pos: Pos; message: string; hint?: string; code?: import("./i18n.js").ErrorCode; params?: Readonly<Record<string, string | number>> }[] = [];
 
   const semantic = checkCondExpr(parsed.value, {
     typeOf: (e) => exprType(e, env, ctx, aliases, typeIssues),
   });
 
   return [
-    ...typeIssues.map((i) => ({ message: i.message, ...(i.hint ? { hint: i.hint } : {}) })),
-    ...semantic.map((i) => ({ message: i.message, ...(i.hint ? { hint: i.hint } : {}) })),
+    ...typeIssues.map((i) => ({ message: i.message, ...(i.hint ? { hint: i.hint } : {}), ...(i.code ? { code: i.code } : {}), ...(i.params ? { params: i.params } : {}) })),
+    ...semantic.map((i) => ({ message: i.message, ...(i.hint ? { hint: i.hint } : {}), ...(i.code ? { code: i.code } : {}), ...(i.params ? { params: i.params } : {}) })),
   ];
 }
 

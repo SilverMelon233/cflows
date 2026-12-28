@@ -80,54 +80,70 @@ const contract: FlowContract = {
 ## 三、编译 `.flow` 源码
 
 ```ts
-import { parseFlow, evalValue } from "@silvermelon233/cflows-dsl";
-import { checkFlow } from "@silvermelon233/cflows-dsl";
-import { lowerFlow } from "@silvermelon233/cflows-dsl";
-import { toDeclared } from "@silvermelon233/cflows-engine";
+import { parseFlow, checkFlow, lowerFlow } from "@silvermelon233/cflows-dsl";
+import { storedToDeclared, type MaterializeContext } from "@silvermelon233/cflows-engine";
 
 // ① 解析
 const parsed = parseFlow(source);
-if (parsed.errors.length > 0) throw new Error(parsed.errors[0].message);
+if (parsed.isErr()) throw new Error(parsed.error.diagnostics[0]?.message);
 
-// ② 类型检查（需要契约 + inputKey）
-const checked = checkFlow(parsed.file!, contract, "input.history");
-if (checked.errors.length > 0) throw new Error(checked.errors[0].message);
+// ② 类型检查（Result 形态：成功取 value，可恢复失败取 error.partial）
+const checkedR = checkFlow(parsed.value, contract, "input.history");
+const checked = checkedR.isOk() ? checkedR.value : checkedR.error.partial;
+if (checked.errors.length > 0) throw new Error(checked.errors[0]!.message);
 
 // ③ 降到节点图
-const lowered = lowerFlow(parsed.file!, { id: "my_flow", checked });
-if (lowered.errors.length > 0) throw new Error(lowered.errors[0].message);
+const loweredR = lowerFlow(parsed.value, { name: "my_flow", checked });
+const lowered = loweredR.isOk() ? loweredR.value : loweredR.error.partial;
+if (lowered.errors.length > 0) throw new Error(lowered.errors[0]!.message);
 
-// ④ 物化成可执行节点
-const declared = toDeclared(lowered.flow!, {
+// ④ 物化成可执行节点（prompt / 表达式依赖由调用方注入）
+const declared = storedToDeclared(lowered.flow!, {
   contract,
-  /* 模板读了哪些字段 → prompt 节点的 inputs */
+  fieldTypes: checked.types,
   templateRefs: (tpl) => ({
     fields: templateFieldRefs(tpl),
     locals: templateLocalNames(tpl),
   }),
-  /*
-   * 表达式 AST → 求值闭包。**必填**（只要 flow 里有表达式赋值）。
-   *
-   * `ok = x isEmpty` / `n = len(xs)` 这类 lower 成 `assign.expr`，
-   * 运行期要靠它求值。engine 不依赖 dsl，所以由你注入。
-   */
-  compileExpr: (ast) => (read) => evalValue(ast as never, {}, read),
+  ...
 });
+```
+
+> **Result 形态**：`parseFlow` / `checkFlow` / `lowerFlow` / `assemblePackage`
+> 统一返回 `Result<T, Failure>`（neverthrow）。
+>   - `parseFlow` → 失败是 `fatal`（没有部分产物）
+>   - `checkFlow` / `lowerFlow` → 失败是 `recoverable`（`error.partial` 仍可用，
+>     供「错误不阻断出图」）
+>   - 失败对象 `Failure` 都带 `diagnostics[]`（每条有 `line`/`column`/`message`，
+>     以及可选的 `hint`/`code`/`params`/`file`）
+
+### 多文件包（推荐入口）
+
+实际项目里 flow 是一个**逻辑包**（主文件 + `prompts/*.prompt` + `.promptfn`），
+用 `parsePackage` 一步到位（装配 → 解析 → 把 AST 与诊断的位置回填成「原文件+行」）：
+
+```ts
+import { parsePackage } from "@silvermelon233/cflows-dsl";
+
+const r = parsePackage({ name: "reply", files: [{ path: "reply.flow", content }, ...] });
+const res = r.isOk() ? r.value : r.error.partial;
+res.file?.stmts[0]?.pos;   // { line, column, file: "reply.flow" } —— 原始文件位置
+res.promptFns;             // 从 <flow>.promptfn 解析出的 promptfn 定义
 ```
 
 ### 三个步骤各自返回什么
 
-没有「一站式 compiler」封装 —— 每一步都是独立纯函数，错误就地返回：
+没有「一站式 compiler」封装 —— 每一步都是独立纯函数，`Result` 返回：
 
-| 步骤 | 返回 | 错误形态 |
-|---|---|---|
-| `parseFlow(src)` | `{ file, errors }` | `ParseError[]`（`line` / `column` / `message`） |
-| `checkFlow(file, contract, inputKey)` | `{ errors, types }` | `CheckError[]` + `hint` |
-| `lowerFlow(file, { name, checked })` | `{ flow, errors }` | `LowerError[]` |
+| 步骤 | 输入 | 产物（`.value`） | 失败 |
+|---|---|---|---|
+| `parseFlow(src)` | 单文件源码 | `FlowFile` | `fatal`（`diagnostics`） |
+| `checkFlow(file, contract?, inputKey?, promptFnDefs?)` | AST | `{ errors, types, producedBy }` | `recoverable`（`partial` 可继续） |
+| `lowerFlow(file, { name, checked })` | AST + 检查结果 | `{ flow, macros, errors }` | `recoverable` |
+| `parsePackage(pkg)` | 多文件包 | `{ file, source, promptFns, errors }` | `fatal` / `recoverable` |
 
-自己串起来只要十行（见上一节）。这样做的理由：每一步的输入输出都是
-**纯数据**，调用方可以只跑其中一步（编辑器的高亮只需要 parse，CI 只需要
-check + verify）。
+这样做的理由：每一步的输入输出都是**纯数据**，调用方可以只跑其中一步
+（编辑器的高亮只需要 parse，CI 只需要 check + verify）。
 
 ## 四、运行
 
@@ -168,12 +184,21 @@ if (outcome.isOk()) {
 **算子 = 有 z3 编码的函数。** 没有编码的（`len` / `subsetOf`）是内建函数：
 结果赋给字段后再判断，就重新变得可编码了。
 
-### 内建函数（10 个，无需注册）
+### 内建函数（14 个，无需注册）
 
 ```
-len  subsetOf  trim  join  oneline  last
+len  subsetOf  trim  join  oneline  slice  last  sort  unique  includes
 now  parseTime  formatTime  weekday
 ```
+
+### 数组高阶函数（6 个，无需注册；flow 与模板都能用）
+
+```
+map  filter  sortBy  count  findFirst  findIndex
+```
+
+元素用投影表达：object 数组用 `.field`（或元素别名 `it.field`），标量数组用
+`it`（元素自身）：`filter(xs, it != "")` / `findIndex(plans, it.startTime >= now())`。
 
 时间统一用 **Unix 毫秒时间戳**：`now()` 取当前，`parseTime(s, tz)` 把
 字符串转成时间戳，`formatTime(ts, fmt, tz, locale)` 按自定义模板渲染。
@@ -425,6 +450,34 @@ const out = await runDeclaredFlow(flow, { input: { name: "world" } }, {
 });
 console.log(out._unsafeUnwrap().fields["output.greeting"]);  // "Hello, world!"
 ```
+
+## 七点五、错误码（i18n）
+
+每条诊断可选带 `code` + `params`。`translateError(err, "zh" | "en")` 按目录
+拼出本地化文案；**没有 code 的错误回退到 `message`（中文原文）**，保证渐进式
+迁移不出乱码。
+
+```ts
+import { translateError } from "@silvermelon233/cflows-dsl";
+translateError(err, "en");   // "1:1 Unknown field: input.x"
+```
+
+流程错误（`CheckError` / `ParseError` / `LowerError` / `TemplateCheckIssue` /
+`CheckError` 等）以及 `checkTemplateBody` / `checkCondExpr` / `checkFragment` 的
+诊断都带 code。主要 code 分类：
+
+| 类别 | code |
+|---|---|
+| 字段/类型 | `unknown-field` `field-type-conflict` `literal-type-mismatch` `type-unresolved` `type-not-converged` `target-no-type` |
+| 函数/调用 | `unknown-function` `unknown-function-or-helper` `arg-type-mismatch` `missing-arg` `unknown-arg` `return-count-mismatch` `no-single-target` `array-fn-*` |
+| 条件语义 | `cond-not-bool` `cond-ordering-type` `cond-ordering-type-value` `cond-eq-nonscalar` `cond-compare-mismatch` `cond-null-guard` `cond-operand-complex` `cond-call-not-encodable` `isempty-wrong-type` `elementof-*` `nullable-bool-cond` |
+| 字面量形状 | `array-elem-mismatch` `object-duplicate-key` |
+| 模板 | `template-parse-failed` `template-expr-unparsable` `template-for-*` `template-nonscalar` `template-cond-unparsable` |
+| helper / promptfn | `helper-unknown` `helper-arg-count` `helper-arg-type` `promptfn-dup` `promptfn-bind-unknown` `promptfn-bind-not-array` `promptfn-arg-count` `promptfn-arg-type` `promptfn-return-mismatch` `promptfn-template-str` `promptfn-ref-unavailable` `promptfn-cycle` |
+| llm | `llm-arg-not-field` `llm-returns-not-object` `llm-object-needs-target` `llm-object-missing-returns` |
+| 赋值 / 名字 | `name-taken` `multiple-workers` `projection-forbidden` `fail-unknown-field` |
+
+> 完整中英文案见 `packages/dsl/src/i18n.ts` 的 `CATALOG`。
 
 ## 八、重命名清单（迁移用）
 

@@ -22,7 +22,7 @@
 import { getBuiltinFn } from "@silvermelon233/cflows-schema";
 import { getArrayFn } from "./array-fns.js";
 
-import { getFunction } from "@silvermelon233/cflows-engine";
+import { getFunction } from "@silvermelon233/cflows-engine/spec";
 
 import { parseTemplate, type TplNode } from "./template-ast.js";
 

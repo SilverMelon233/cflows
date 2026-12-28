@@ -12,7 +12,7 @@
 
 import { helperTypeOf, helperTypesAll } from "@silvermelon233/cflows-helpers";
 import { getBuiltinFn } from "@silvermelon233/cflows-schema";
-import { getFunction } from "@silvermelon233/cflows-engine";
+import { getFunction } from "@silvermelon233/cflows-engine/spec";
 import type { Expr, Pos } from "./ast.js";
 
 /** 一个会产生节点 / 做外部 IO 的调用。 */

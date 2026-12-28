@@ -20,3 +20,43 @@ test("translateErrors 批量", () => {
   ];
   assert.deepEqual(translateErrors(es, "en"), ["1:1 Name \"len\" is already taken; cannot be used as a field/variable", "2:2 Unregistered function: f"]);
 });
+
+/* ══════════════ 诊断真的挂上了 code ══════════════ */
+
+import { parsePackage } from "../src/package.ts";
+import { checkResult } from "./_helpers.ts";
+
+const CONTRACT: any = {
+  input: { kind: "object", fields: { n: { kind: "int" }, s: { kind: "str" } } },
+  output: { text: { kind: "str" } },
+};
+
+function codes(main: string): { code?: string; message: string }[] {
+  const r = parsePackage({ name: "t", files: [{ path: "t.flow", content: main }] } as any);
+  const res: any = r.isOk() ? r.value : r.error.partial;
+  if (!res.file) return res.errors.map((e: any) => ({ code: e.code, message: e.message }));
+  return checkResult(res.file, CONTRACT, "input").errors.map((e) => ({
+    code: e.code,
+    message: e.message,
+  }));
+}
+
+test("诊断带 code：未知函数/类型冲突/混合数组/重复键/条件语义", () => {
+  const has = (main: string, code: string) => {
+    const list = codes(main);
+    assert.ok(list.some((e) => e.code === code), `${code} 未出现：${JSON.stringify(list)}`);
+  };
+  has("x = 1;\nx = \"s\";\noutput.text = \"y\";", "field-type-conflict");
+  has('x = [1, "a"];\noutput.text = "y";', "array-elem-mismatch");
+  has("x = {a: 1, a: 2};\noutput.text = \"y\";", "object-duplicate-key");
+  has('if input.s > "a": output.text = "y";', "cond-ordering-type");
+  has("x = [];\noutput.text = \"y\";", "type-unresolved");
+});
+
+test("带 code 的诊断能翻译成英文", () => {
+  const list = codes('x = [1, "a"];\noutput.text = "y";');
+  const e = list.find((x) => x.code === "array-elem-mismatch")!;
+  assert.ok(e);
+  const en = translateError({ line: 1, column: 9, message: e.message, code: e.code as never, params: { got: "str", want: "int" } }, "en");
+  assert.ok(en.includes("Inconsistent array element types"), en);
+});

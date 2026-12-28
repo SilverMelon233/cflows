@@ -42,6 +42,8 @@ export interface UnencodableIssue {
   readonly pos: Pos;
   readonly message: string;
   readonly hint?: string;
+  readonly code?: import("./i18n.js").ErrorCode;
+  readonly params?: Readonly<Record<string, string | number>>;
 }
 
 /**
@@ -61,6 +63,8 @@ function operandIssue(o: Expr, what: string): UnencodableIssue | null {
   return {
     pos: o.pos,
     message: `条件里不能直接用这种表达式（${what}）`,
+    code: "cond-operand-complex",
+    params: { what },
     hint:
       "条件的存储形态（`Cond`）里，操作数只能是字段引用或字面量 —— " +
       "函数调用、算术、拼接的结果没有对应的槽位，也就无法进 z3 证明。\n" +
@@ -130,6 +134,7 @@ export function unencodableIn(c: Expr): UnencodableIssue[] {
               out.push({
                 pos: item.pos,
                 message: "elementOf 的字面量元组里只能是字面量",
+                code: "cond-elementof-tuple-nonliteral",
                 hint:
                   "`values` 存的是**常量集合**。要用字段做集合，写成两侧都是字段/容器的形式：\n" +
                   "    if x elementOf allowed { ... }",
@@ -163,6 +168,7 @@ export function unencodableIn(c: Expr): UnencodableIssue[] {
         out.push({
           pos: node.pos,
           message: "这个表达式不能直接作为 if 的条件",
+          code: "cond-call-not-encodable",
           hint:
             "条件在存储层是 `Cond`（字段 + 算子），它只能表达字段之间的比较，" +
             "装不下函数调用或算术的结果。\n" +
@@ -180,6 +186,7 @@ export function unencodableIn(c: Expr): UnencodableIssue[] {
         out.push({
           pos: node.pos,
           message: "这个表达式不能直接作为 if 的条件",
+          code: "cond-call-not-encodable",
           hint:
             "条件只能是比较 / 逻辑 / 集合算子，或者 bool 字段。\n" +
             "先把结果赋给一个字段，再用字段判断。",

@@ -86,12 +86,20 @@ export interface PromptFnSig {
   readonly stmt: PromptFnStmt;
 }
 
-function errAt(at: Pos, message: string, hint?: string): CheckError {
+function errAt(
+  at: Pos,
+  message: string,
+  hint?: string,
+  code?: CheckError["code"],
+  params?: Readonly<Record<string, string | number>>,
+): CheckError {
   return {
     line: at.line,
     column: at.column,
     message,
     ...(hint ? { hint } : {}),
+    ...(code ? { code } : {}),
+    ...(params ? { params } : {}),
   };
 }
 
@@ -129,13 +137,15 @@ export function collectPromptFnSigs(
           at,
           `promptfn 的类型绑定指向未知字段：${bind}`,
           "类型只能绑定已有字段（如 input.facts / input.facts[0]）。",
+          "promptfn-bind-unknown",
+          { bind },
         ),
       );
       return null;
     }
     if (!wantElem) return base;
     if (base.kind !== "array") {
-      pushErr(owner, errAt(at, `promptfn 的 [0] 只能用于数组字段：${bind}`, "该字段不是数组。"));
+      pushErr(owner, errAt(at, `promptfn 的 [0] 只能用于数组字段：${bind}`, "该字段不是数组。", "promptfn-bind-not-array", { bind }));
       return null;
     }
     return base.items;
@@ -144,13 +154,13 @@ export function collectPromptFnSigs(
   const seen = new Set<string>();
   for (const def of defs) {
     if (seen.has(def.name)) {
-      pushErr(def.name, errAt(def.pos, `promptfn ${def.name} 重复定义`));
+      pushErr(def.name, errAt(def.pos, `promptfn ${def.name} 重复定义`, undefined, "promptfn-dup", { name: def.name }));
       continue;
     }
     seen.add(def.name);
     const owner = ownerOf(def.name);
     if (owner !== undefined && owner !== "variable") {
-      pushErr(def.name, errAt(def.pos, `名字 "${def.name}" 已被占用，不能用作 promptfn 名`));
+      pushErr(def.name, errAt(def.pos, `名字 "${def.name}" 已被占用，不能用作 promptfn 名`, undefined, "name-taken", { name: def.name }));
       continue;
     }
     const params: { name: string; type: FieldType }[] = [];
@@ -274,7 +284,7 @@ export function checkPromptFnProblems(
       if (!okFns.has(d)) {
         pushErr(
           name,
-          errAt(sig.stmt.pos, `promptfn ${name} 引用了不可用的函数：${d}（该函数编译失败或不存在）`),
+          errAt(sig.stmt.pos, `promptfn ${name} 引用了不可用的函数：${d}（该函数编译失败或不存在）`, undefined, "promptfn-ref-unavailable", { name, dep: d }),
         );
         depBroken = true;
       }
@@ -298,7 +308,7 @@ export function checkPromptFnProblems(
 }
 
 function cycleErrorMessage(name: string, err: typeof errAt): CheckError {
-  return err({ line: 1, column: 1 }, `promptfn ${name} 处于循环依赖中（禁止递归）`, "prompt 函数必须无环。");
+  return err({ line: 1, column: 1 }, `promptfn ${name} 处于循环依赖中（禁止递归）`, "prompt 函数必须无环。", "promptfn-cycle", { name });
 }
 
 /** 拓扑序：被依赖的在前。环上的不进（单独处理）。 */
@@ -345,6 +355,8 @@ function checkBody(
           stmt.returnPos ?? stmt.pos,
           `promptfn ${stmt.name} 的模板体返回 str，但声明了 ${fieldKindName(ret)} 的返回绑定`,
           "模板体只能返回 str；要返回别的类型请用表达式体。",
+          "promptfn-template-str",
+          { name: stmt.name, want: fieldKindName(ret) },
         ),
       );
     }
@@ -362,7 +374,7 @@ function checkBody(
       },
       stmt.body.pos,
     );
-    for (const i of issues) push(errAt({ line: i.line, column: i.column }, i.message, i.hint));
+    for (const i of issues) push(errAt({ line: i.line, column: i.column }, i.message, i.hint, i.code, i.params));
     return;
   }
 
@@ -373,6 +385,9 @@ function checkBody(
       errAt(
         stmt.body.pos,
         `promptfn ${stmt.name} 的表达式体类型 ${fieldKindName(t)} 与返回类型 ${fieldKindName(ret)} 不符`,
+        undefined,
+        "promptfn-return-mismatch",
+        { name: stmt.name, got: fieldKindName(t), want: fieldKindName(ret) },
       ),
     );
   }

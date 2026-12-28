@@ -51,6 +51,8 @@ export interface CondSemanticIssue {
   readonly pos: Pos;
   readonly message: string;
   readonly hint?: string;
+  readonly code?: import("./i18n.js").ErrorCode;
+  readonly params?: Readonly<Record<string, string | number>>;
 }
 
 /** 检查所需的能力（由调用方提供，本模块不依赖 Checker / TypeEnv）。 */
@@ -76,8 +78,15 @@ export interface CondCheckContext {
  */
 export function checkCondExpr(c: Expr, ctx: CondCheckContext): CondSemanticIssue[] {
   const out: CondSemanticIssue[] = [];
-  const err = (pos: Pos, message: string, hint?: string): void => {
-    out.push({ pos, message, ...(hint ? { hint } : {}) });
+  type ErrFn = (
+    pos: Pos,
+    message: string,
+    hint?: string,
+    code?: import("./i18n.js").ErrorCode,
+    params?: Readonly<Record<string, string | number>>,
+  ) => void;
+  const err: ErrFn = (pos, message, hint, code, params) => {
+    out.push({ pos, message, ...(hint ? { hint } : {}), ...(code ? { code } : {}), ...(params ? { params } : {}) });
   };
 
   const walk = (node: Expr): void => {
@@ -137,6 +146,8 @@ export function checkCondExpr(c: Expr, ctx: CondCheckContext): CondSemanticIssue
             node.pos,
             `条件的操作数必须是 bool，实际是 ${fieldKindName(t)}`,
             `判空写 \`x isEmpty\`，数值比较写 \`n > 0\`。`,
+            "cond-not-bool",
+            { kind: fieldKindName(t) },
           );
           return;
         }
@@ -158,6 +169,8 @@ export function checkCondExpr(c: Expr, ctx: CondCheckContext): CondSemanticIssue
             node.pos,
             `可空布尔字段不能直接当条件：${node.path}`,
             `写 ${node.path}! 表示「非空且为 true」；要判断「为 false 且非空」写 !${node.path}!。`,
+            "nullable-bool-cond",
+            { field: node.path },
           );
         }
         return;
@@ -174,7 +187,7 @@ export function checkCondExpr(c: Expr, ctx: CondCheckContext): CondSemanticIssue
 function checkCompare(
   c: Extract<CondExpr, { kind: "compare" }>,
   ctx: CondCheckContext,
-  err: (pos: Pos, message: string, hint?: string) => void,
+  err: (pos: Pos, message: string, hint?: string, code?: import("./i18n.js").ErrorCode, params?: Readonly<Record<string, string | number>>) => void,
 ): void {
   /* 两侧递归（内部可能还有条件 / 调用） */
   for (const side of [c.left, c.right]) {
@@ -211,6 +224,8 @@ function checkCompare(
             ? "布尔/数组/对象之间没有序关系。"
             : "字符串/枚举的字典序对 SMT 证明不可靠（z3 里它们是下标）。\n" +
               "若只是通用语句里做字典序比较（不进 if 条件），可以放在赋值右侧。",
+          allowStr ? "cond-ordering-type-value" : "cond-ordering-type",
+          { side: side === "左" ? "left" : "right", kind: fieldKindName(t) },
         );
       }
     }
@@ -235,6 +250,8 @@ function checkCompare(
             c.pos,
             `相等比较只支持标量：${side}侧是 ${fieldKindName(t)}`,
             "数组/对象之间一律视为不相等（引擎不对复合值建模）。",
+            "cond-eq-nonscalar",
+            { side: side === "左" ? "left" : "right", kind: fieldKindName(t) },
           );
         }
       }
@@ -258,6 +275,8 @@ function checkCompare(
         c.pos,
         `比较两侧类型不一致`,
         `左 ${fieldKindName(lt)}，右 ${fieldKindName(rt)}。`,
+        "cond-compare-mismatch",
+        { left: fieldKindName(lt), right: fieldKindName(rt) },
       );
     }
   }
@@ -283,7 +302,7 @@ function checkNullGuard(
   op: string,
   otherIsNull: boolean,
   ctx: CondCheckContext,
-  err: (pos: Pos, message: string, hint?: string) => void,
+  err: (pos: Pos, message: string, hint?: string, code?: import("./i18n.js").ErrorCode, params?: Readonly<Record<string, string | number>>) => void,
 ): void {
   if (!isFieldRef(o)) return;
 
@@ -299,6 +318,8 @@ function checkNullGuard(
     `可空字段参与比较但未排除 null：${o.path}`,
     `写 ${o.path}! 表示「非空时才满足」，等价于 ${o.path} != null and ...；` +
       `运行期若真的是 null，整个条件判 false。`,
+    "cond-null-guard",
+    { field: o.path },
   );
 }
 
@@ -307,7 +328,7 @@ function checkNullGuard(
 function checkIsEmpty(
   c: Extract<CondExpr, { kind: "isEmpty" }>,
   ctx: CondCheckContext,
-  err: (pos: Pos, message: string, hint?: string) => void,
+  err: (pos: Pos, message: string, hint?: string, code?: import("./i18n.js").ErrorCode, params?: Readonly<Record<string, string | number>>) => void,
 ): void {
   const t = ctx.typeOf(c.left);
 
@@ -321,6 +342,8 @@ function checkIsEmpty(
       c.pos,
       `isEmpty 只接受 array / str：${fieldKindName(t)}`,
       "object 的字段在编译期固定，没有「空对象」；数值/布尔没有「空」的概念。",
+      "isempty-wrong-type",
+      { kind: fieldKindName(t) },
     );
   }
 }
@@ -328,7 +351,7 @@ function checkIsEmpty(
 function checkElementOf(
   c: Extract<CondExpr, { kind: "elementOf" }>,
   ctx: CondCheckContext,
-  err: (pos: Pos, message: string, hint?: string) => void,
+  err: (pos: Pos, message: string, hint?: string, code?: import("./i18n.js").ErrorCode, params?: Readonly<Record<string, string | number>>) => void,
 ): void {
   const lt = ctx.typeOf(c.left);
   const right = c.right;
@@ -343,6 +366,7 @@ function checkElementOf(
           c.pos,
           `elementOf 的两侧类型不一致`,
           `左侧是 ${fieldKindName(lt)}，元组里有 ${fieldKindName(lit)} 的字面量。`,
+          "elementof-type-mismatch",
         );
         break;
       }
@@ -361,7 +385,7 @@ function checkElementOf(
    */
   const container = right as { readonly kind?: string; readonly path?: string };
   if (container.kind !== "field") {
-    err(c.pos, `elementOf 的右侧必须是字段或字面量元组`);
+    err(c.pos, `elementOf 的右侧必须是字段或字面量元组`, undefined, "elementof-right-invalid");
     return;
   }
 
@@ -370,7 +394,7 @@ function checkElementOf(
 
   const containerPath = container.path ?? "";
   if (ct.kind !== "array") {
-    err(c.pos, `elementOf 的右侧必须是数组：${containerPath} 是 ${fieldKindName(ct)}`);
+    err(c.pos, `elementOf 的右侧必须是数组：${containerPath} 是 ${fieldKindName(ct)}`, undefined, "elementof-not-array", { field: containerPath, kind: fieldKindName(ct) });
     return;
   }
   if (!isScalarType(ct.items.kind)) {
@@ -378,6 +402,8 @@ function checkElementOf(
       c.pos,
       `elementOf 只支持标量元素：${containerPath} 的元素是 ${fieldKindName(ct.items)}`,
       "数组/对象之间不判相等，嵌套集合的成员关系无法可靠判别。",
+      "elementof-nonscalar",
+      { field: containerPath, kind: fieldKindName(ct.items) },
     );
     return;
   }
@@ -387,6 +413,7 @@ function checkElementOf(
       c.pos,
       `elementOf 两侧类型不一致`,
       `左 ${fieldKindName(lt)}，容器元素 ${fieldKindName(ct.items)}。`,
+      "elementof-type-mismatch",
     );
   }
 

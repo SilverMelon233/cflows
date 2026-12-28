@@ -522,8 +522,18 @@ function evalArrayFn(
     return fn(inner);
   };
   const evalSub = (el: unknown): unknown => withElem(el, (s) => evalValue(subExpr, s, read));
-  /** 谓词真值：与模板 `if` 一致，只认 `=== true` */
-  const pred = (el: unknown): boolean => withElem(el, (s) => evalCondAst(subExpr as never, s, read)) === true;
+  /**
+   * 谓词真值：与模板 `if` 一致，只认 `=== true`。
+   *
+   * `evalCondAst` 吃 CondExpr（`Expr` 里可作条件的子集），而 `subExpr` 是
+   * 通用 `Expr`。用类型守卫收窄而不是 `as never` —— 守卫保证只有条件形态
+   * 才走条件求值，其余退化成真值判断（与 `evalValue` 的 `!` 口径一致）。
+   */
+  const pred = (el: unknown): boolean =>
+    withElem(el, (s) => {
+      if (isBoolExpr(subExpr)) return evalCondAst(subExpr, s, read) === true;
+      return pyTruthy(evalValue(subExpr, s, read));
+    }) === true;
 
   switch (e.fn) {
     case "map":

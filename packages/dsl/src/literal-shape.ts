@@ -31,6 +31,8 @@ export interface LiteralShapeIssue {
   readonly pos: Pos;
   readonly message: string;
   readonly hint?: string;
+  readonly code?: import("./i18n.js").ErrorCode;
+  readonly params?: Readonly<Record<string, string | number>>;
 }
 
 /**
@@ -79,6 +81,8 @@ export function checkArrayItems(
           `数组的所有元素必须是同一类型（int 与 float 可以混用）。\n` +
           `前面（第 ${accExpr?.pos.line ?? arrayPos.line} 行）是 ${fieldKindName(acc)}，` +
           `这里是 ${fieldKindName(t)}。`,
+        code: "array-elem-mismatch",
+        params: { got: fieldKindName(t), want: fieldKindName(acc) },
       };
     }
   }
@@ -100,6 +104,8 @@ export function checkObjectKeys(fields: readonly { readonly key: string; readonl
         pos: f.pos,
         message: `对象字面量里有重复的键：${f.key}`,
         hint: "后面的值会覆盖前面的 —— 多半是笔误或重复粘贴。请删掉一个或改名。",
+        code: "object-duplicate-key",
+        params: { key: f.key },
       });
       continue;
     }

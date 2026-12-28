@@ -23,12 +23,18 @@ import type { FieldType, DerivedType } from "@silvermelon233/cflows-schema";
 import { fieldKindName, sameShape, typeAtPath, derivedAtPath, narrowDerived, getBuiltinFn, isDynamicRet } from "@silvermelon233/cflows-schema";
 import { getArrayFn, collectProjFields, collectElemAliasFields, ELEM_ALIAS } from "./array-fns.js";
 import { checkArrayItems, checkObjectKeys } from "./literal-shape.js";
-import { toField } from "@silvermelon233/cflows-engine";
-import { getFunction } from "@silvermelon233/cflows-engine";
+import { toField } from "@silvermelon233/cflows-engine/spec";
+import { getFunction } from "@silvermelon233/cflows-engine/spec";
 import { isBoolExpr, type CondExpr, type Expr, type Pos } from "./ast.js";
 
 /** 报告一条表达式类型问题。 */
-export type ExprTypeReporter = (pos: Pos, message: string, hint?: string) => void;
+export type ExprTypeReporter = (
+  pos: Pos,
+  message: string,
+  hint?: string,
+  code?: import("./i18n.js").ErrorCode,
+  params?: Readonly<Record<string, string | number>>,
+) => void;
 
 /** 递归推导 `.flow` 表达式 AST 的类型。 */
 export function typeOfAst(
@@ -121,7 +127,7 @@ export function typeOfAst(
         typeAtIdx.set(it, t ? narrowDerived(t) : null);
       });
       const shapeIssue = checkArrayItems(e.items, (it) => typeAtIdx.get(it) ?? null, e.pos);
-      if (shapeIssue) report(shapeIssue.pos, shapeIssue.message, shapeIssue.hint);
+      if (shapeIssue) report(shapeIssue.pos, shapeIssue.message, shapeIssue.hint, shapeIssue.code, shapeIssue.params);
       const first = itemTypes[0] ?? null;
       if (!first) return null;
       /* 数值混用：int 与 float 共存 → 结果按 float */
@@ -145,7 +151,7 @@ export function typeOfAst(
        */
       /* 重复键：后者静默覆盖前者 —— 报错（见 literal-shape） */
       for (const issue of checkObjectKeys(e.fields)) {
-        report(issue.pos, issue.message, issue.hint);
+        report(issue.pos, issue.message, issue.hint, issue.code, issue.params);
       }
       const fields: Record<string, DerivedType> = {};
       for (const f of e.fields) {
@@ -183,7 +189,7 @@ export function typeOfAst(
        */
       const t = typeOfAst(e.target, typeOfField, helperRet, env, aliases, report, unify, newVar);
       if (!t) {
-        report(e.pos, `索引的目标无法解析`, e.target.kind === "field" ? e.target.path : undefined);
+        report(e.pos, `索引的目标无法解析`, e.target.kind === "field" ? e.target.path : undefined, "index-target-unparsable");
         return null;
       }
       if (t.kind !== "array") {
@@ -191,13 +197,15 @@ export function typeOfAst(
           e.pos,
           `只有数组能用 \`[]\` 索引`,
           `实际是 ${fieldKindName(t)}`,
+          "index-not-array",
+          { kind: fieldKindName(t) },
         );
         return null;
       }
       /* 下标必须是数值 */
       const idx = typeOfAst(e.index, typeOfField, helperRet, env, aliases, report, unify, newVar);
       if (idx && idx.kind !== "int" && idx.kind !== "float") {
-        report(e.pos, `数组下标必须是数值`, `实际是 ${fieldKindName(idx)}`);
+        report(e.pos, `数组下标必须是数值`, `实际是 ${fieldKindName(idx)}`, "index-not-number", { kind: fieldKindName(idx) });
       }
       const items = t.items;
       return items.kind === "typevar" ? items : { ...items, nullish: true };
@@ -212,7 +220,7 @@ export function typeOfAst(
        */
       const t = typeOfAst(e.target, typeOfField, helperRet, env, aliases, report, unify, newVar);
       if (!t) {
-        report(e.pos, `切片的目标无法解析`);
+        report(e.pos, `切片的目标无法解析`, undefined, "slice-target-unparsable");
         return null;
       }
       if (t.kind !== "array") {
@@ -220,6 +228,8 @@ export function typeOfAst(
           e.pos,
           `只有数组能切片`,
           `实际是 ${fieldKindName(t)}`,
+          "slice-not-array",
+          { kind: fieldKindName(t) },
         );
         return null;
       }
@@ -227,7 +237,7 @@ export function typeOfAst(
         if (!bound) continue;
         const b = typeOfAst(bound, typeOfField, helperRet, env, aliases, report, unify, newVar);
         if (b && b.kind !== "int" && b.kind !== "float") {
-          report(e.pos, `切片下标必须是数值`, `实际是 ${fieldKindName(b)}`);
+          report(e.pos, `切片下标必须是数值`, `实际是 ${fieldKindName(b)}`, "slice-not-number", { kind: fieldKindName(b) });
         }
       }
       return { kind: "array", items: t.items };
@@ -248,7 +258,7 @@ export function typeOfAst(
       const r = typeOfAst(e.right, typeOfField, helperRet, env, aliases, report, unify, newVar);
 
       if (!l || !r) {
-        report(e.pos, `拼接的操作数类型无法解析`, `左侧 ${l ? fieldKindName(l) : "未知"}，右侧 ${r ? fieldKindName(r) : "未知"}`);
+        report(e.pos, `拼接的操作数类型无法解析`, `左侧 ${l ? fieldKindName(l) : "未知"}，右侧 ${r ? fieldKindName(r) : "未知"}`, "concat-unparsable");
         return null;
       }
 
@@ -259,6 +269,8 @@ export function typeOfAst(
             e.pos,
             `\`<>\` 只能拼接字符串`,
             `两侧都是 str 才能用 \`<>\`（实际 ${fieldKindName(l)} 与 ${fieldKindName(r)}）。数组请用 \`++\`。`,
+            "concat-not-str",
+            { got: fieldKindName(l) },
           );
           return null;
         }
@@ -271,6 +283,8 @@ export function typeOfAst(
           e.pos,
           `\`++\` 只能拼接数组`,
           `两侧都是 array 才能用 \`++\`（实际 ${fieldKindName(l)} 与 ${fieldKindName(r)}）。字符串请用 \`<>\`。`,
+          "concat-not-array",
+          { got: fieldKindName(l) },
         );
         return null;
       }
@@ -291,6 +305,8 @@ export function typeOfAst(
             "`++` 两侧的数组元素类型必须一致",
             `左侧是 ${fieldKindName(l.items)}，右侧是 ${fieldKindName(r.items)}` +
               `（${items.reason}）。`,
+            "concat-elem-mismatch",
+            { left: fieldKindName(l.items), right: fieldKindName(r.items) },
           );
           return null;
         }
@@ -302,6 +318,8 @@ export function typeOfAst(
           e.pos,
           "`++` 两侧的数组元素类型必须一致",
           `左侧是 ${fieldKindName(l.items)}，右侧是 ${fieldKindName(r.items)}。`,
+          "concat-elem-mismatch",
+          { left: fieldKindName(l.items), right: fieldKindName(r.items) },
         );
         return null;
       }
@@ -321,10 +339,10 @@ export function typeOfAst(
         !!t && t.kind !== "typevar" && (t.kind === "int" || t.kind === "float");
 
       if (!numeric(l) && e.left.kind !== "number") {
-        report(e.pos, `算术运算的左侧必须是数值`, `实际是 ${l ? fieldKindName(l) : "未知"}`);
+        report(e.pos, `算术运算的左侧必须是数值`, `实际是 ${l ? fieldKindName(l) : "未知"}`, "arith-not-number", { side: "left", kind: l ? fieldKindName(l) : "?" });
       }
       if (!numeric(r) && e.right.kind !== "number") {
-        report(e.pos, `算术运算的右侧必须是数值`, `实际是 ${r ? fieldKindName(r) : "未知"}`);
+        report(e.pos, `算术运算的右侧必须是数值`, `实际是 ${r ? fieldKindName(r) : "未知"}`, "arith-not-number", { side: "right", kind: r ? fieldKindName(r) : "?" });
       }
 
       /*
@@ -429,7 +447,7 @@ function inferArrayFnType(
 
   const arrT = typeOfAst(arrExpr, typeOfField, helperRet, env, aliases, report, unify, newVar);
   if (!arrT || arrT.kind !== "array") {
-    report(e.pos, `${e.fn} 的第一个参数必须是数组`, arrT ? `实际是 ${fieldKindName(arrT)}` : undefined);
+    report(e.pos, `${e.fn} 的第一个参数必须是数组`, arrT ? `实际是 ${fieldKindName(arrT)}` : undefined, "array-fn-arg-not-array", { fn: e.fn });
     return null;
   }
   const elem = arrT.items;
@@ -470,6 +488,8 @@ function inferArrayFnType(
           subExpr.pos,
           `${e.fn} 里引用了元素不存在的字段：.${field}`,
           `元素有：${Object.keys(elem.fields).join(", ") || "（空）"}。`,
+          "array-fn-unknown-field",
+          { fn: e.fn, field },
         );
       }
     }
@@ -478,6 +498,8 @@ function inferArrayFnType(
       subExpr.pos,
       `${e.fn} 的元素是 ${fieldKindName(elem)}，没有字段可投影`,
       `标量数组用元素别名 it：${e.fn}(xs, it != "")。`,
+      "array-fn-no-proj",
+      { fn: e.fn, kind: fieldKindName(elem) },
     );
   }
 
