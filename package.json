@@ -13,8 +13,8 @@
   "scripts": {
     "build": "npm run build --workspaces --if-present",
     "check": "npm run check --workspaces --if-present",
-    "test": "tsx --test packages/*/test/*.test.ts",
-    "test:all": "tsx --test packages/*/test/*.test.ts integration/*.test.ts",
+    "test": "node --import tsx/esm --test packages/*/test/*.test.ts",
+    "test:all": "node --import tsx/esm --test packages/*/test/*.test.ts integration/*.test.ts",
     "lint": "eslint packages/*/src packages/*/test integration"
   },
   "devDependencies": {

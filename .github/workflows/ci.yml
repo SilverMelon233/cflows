@@ -47,7 +47,7 @@ jobs:
         run: npm run lint
 
       - name: Test
-        run: npx tsx --test packages/*/test/*.test.ts integration/*.test.ts
+        run: node --import tsx/esm --test packages/*/test/*.test.ts integration/*.test.ts
 
       - name: Verify published artifacts resolve
         run: |
